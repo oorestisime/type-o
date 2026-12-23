@@ -1,0 +1,9 @@
+/// Researches a question on the web and answers with its sources.
+Package {
+    name: "research"
+    version: "0.0.1"
+    entry: "research.main"
+    deps: [
+        Dep { name: "ai", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

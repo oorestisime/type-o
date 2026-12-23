@@ -195,7 +195,15 @@ four-step test, three quarters of the input came from the cache, which makes the
 at Anthropic's standard prices. OpenAI caches without being asked. Set `chat.cache = false` to turn
 Claude's off.
 
-There's a complete program in [`example`](example/main.blood).
+### Complete programs
+
+[`example`](example/main.blood) is the program above. [`research`](research/main.blood) is a research agent for
+the terminal: it searches the web, shows what it's looking at, answers with sources and takes follow-up
+questions. To try it, clone this repository, set `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, and run:
+
+```sh
+blood run research.main -- "Is it safe to drink the tap water in Athens?"
+```
 
 ### Providers
 

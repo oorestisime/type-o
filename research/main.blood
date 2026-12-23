@@ -1,0 +1,88 @@
+/// A research agent for the terminal: ask a question, watch it search, get an answer with sources, and
+/// ask more. The answer goes to standard output and the rest to standard error, so `> notes.md` works.
+namespace research
+
+/// The parts we show of a search, in the words of either provider. Everything else is skipped.
+@derive(std.Json)
+priv struct Search { input: Query = Query {}, action: Query = Query {} }
+
+@derive(std.Json)
+priv struct Query { query: str = "", url: str = "" }
+
+priv fn rules(today: str, model: ai.Model) -> str {
+    // GPT links its sources in the text by itself.
+    let cite = if model.api == .Messages { " After each fact, put the site it came from in brackets, like (nodejs.org)." } else { "" }
+    "You are a careful researcher. Today is $today. Search the web before you answer, and check important facts on a
+second site. Answer first, in one or two sentences, then give the details that matter, in at most 200 words of
+plain text.$cite Say so when sources disagree or you couldn't find something."
+}
+
+/// Asks one question, showing the searches and the answer as they happen.
+priv fn research(mut chat: ai.Chat, model: ai.Model, question: str) needs { ai.Models, std.sys.Stdio } fails { ai.Error } {
+    chat.user(question)
+    let answer = chat.send(model) { event =>
+        match event {
+            .Text { text } => std.sys.Stdio.write_out(text) ?? {},
+            .Sealed { block } => {
+                let search = std.json.decode<Search>(block) ?? Search {}
+                for step in [search.input.query, search.action.query, search.action.url] {
+                    if !step.is_empty() { std.sys.Stdio.eprintln("  looking at: $step") }
+                }
+            },
+            _ => {},
+        }
+    }?
+    std.sys.Stdio.write_out("\n\nSources\n") ?? {}
+    for i in 0..answer.sources.len() {
+        let page = answer.sources[i]
+        std.sys.Stdio.write_out("${i + 1}. ${page.title}\n   ${page.url}\n") ?? {}
+    }
+}
+
+/// The next question typed by the user, or nothing when they're done.
+priv fn next_question() -> Option<str> needs { std.sys.Stdio } {
+    // Only a person can have more questions.
+    if !std.sys.Stdio.is_tty(0) { return .None }
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("\nAsk more, or press Enter to stop: ")) ?? {}
+    let typed = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut typed) ?? 0
+    let question = std.bytes.Bytes.into_str_lossy(move typed).trim()
+    if question.is_empty() { .None } else { .Some(question.clone()) }
+}
+
+pub fn main() -> u8 {
+    provide { ai.Host } {
+        let question = ""
+        let at: u64 = 0
+        while std.sys.Env.arg(at) is .Some(word) {
+            if at > 0 { question.push(" ") }
+            question.push(word)
+            at += 1
+        }
+        if question.is_empty() { question = next_question() ?? "" }
+        if question.is_empty() {
+            std.sys.Stdio.eprintln("Usage: research \"your question\"")
+            return 2
+        }
+        let model = if std.sys.Env.var("ANTHROPIC_API_KEY") is .Some(key) { ai.anthropic("claude-opus-5-6", key) }
+            else if std.sys.Env.var("OPENAI_API_KEY") is .Some(key) { ai.openai("gpt-6.3-astra", key) }
+            else {
+                std.sys.Stdio.eprintln("Set ANTHROPIC_API_KEY or OPENAI_API_KEY first.")
+                return 2
+            }
+        let chat = ai.Chat.new(rules(std.time.format_date(std.time.at_offset(std.sys.Clock.wall(), 0).date), model))
+        chat.web_search = true
+        loop {
+            let failed: Option<ai.Error> = try { research(mut chat, model, question)?
+                .None } catch { e => .Some(e) }
+            if failed is .Some(e) {
+                std.sys.Stdio.eprintln("\nThat didn't work: $e")
+                return 1
+            }
+            match next_question() {
+                .Some(next) => question = next,
+                .None => return 0,
+            }
+        }
+    }
+}
