@@ -26,7 +26,7 @@ packages underneath reach the network and read your system's certificates.
         Dep {
             name: "ai"
             source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b69d0a8c1b0955e4546997bc707ebf74087f369e", path: "ai" }
-            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
     grants: [
@@ -267,7 +267,7 @@ changed an answer.
 **Sending.** The AI SDK and Type O hold the same conversation with a local server, with a picture, a PDF,
 a tool call, a web search and a typed answer, and we compare the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
 
-**MCP.** We run five real servers through the AI SDK and Type O, some with the current protocol and some with
+**MCP.** We run five real servers through the AI SDK and Type O, four with the current protocol and one with
 the older one. They offer the same tools and give the same answers.
 
 To run it all yourself, with Blood 0.0.19, Node and [uv](https://docs.astral.sh/uv/):
