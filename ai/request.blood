@@ -30,7 +30,7 @@ priv fn messages_body(model: Model, chat: Chat) -> str {
                         // Thinking from another kind of provider means nothing here.
                         .Sealed { block } => {
                             let kind = sealed_kind(block)
-                            if kind == "thinking" || kind == "redacted_thinking" { blocks.push(block.clone()) }
+                            if kind == "thinking" || kind == "redacted_thinking" || kind == "server_tool_use" || kind == "web_search_tool_result" { blocks.push(block.clone()) }
                         },
                         .ToolCall { id, name, input } => {
                             // A model can write broken JSON; sending it back would break the request.
@@ -65,12 +65,14 @@ priv fn messages_body(model: Model, chat: Chat) -> str {
         "\"stream\":true",
     ]
     if !chat.system.is_empty() { fields.push("\"system\":[{\"type\":\"text\",\"text\":${quoted(chat.system)}}]") }
-    if !chat.tools.is_empty() {
+    if !chat.tools.is_empty() || chat.web_search {
         let tools: Vec<str> = []
         for t in chat.tools { tools.push("{\"name\":${quoted(t.name)}${described(t)},\"input_schema\":${t.schema}}") }
+        // The later versions also run code on Anthropic's side, and not every model and cloud has them.
+        if chat.web_search { tools.push("{\"type\":\"web_search_20250305\",\"name\":\"web_search\"}") }
         fields.push("\"tools\":${list(tools)}")
     }
-    if chat.cache && (!chat.tools.is_empty() || chat.messages.len() > 1) { fields.push("\"cache_control\":{\"type\":\"ephemeral\"}") }
+    if chat.cache && (!chat.tools.is_empty() || chat.web_search || chat.messages.len() > 1) { fields.push("\"cache_control\":{\"type\":\"ephemeral\"}") }
     let output: Vec<str> = []
     if chat.effort is .Some(effort) { output.push("\"effort\":\"${effort_name(effort)}\"") }
     if chat.answer_schema is .Some(schema) { output.push("\"format\":{\"type\":\"json_schema\",\"schema\":$schema}") }
@@ -95,7 +97,11 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
                 match part {
                     // OpenAI doesn't need the type here, but llama.cpp does.
                     .Text { text } => items.push("{\"type\":\"message\",\"role\":\"assistant\",\"content\":${quoted(text)}}"),
-                    .Sealed { block } => if sealed_kind(block) == "reasoning" { items.push(block.clone()) },
+                    .Sealed { block } => {
+                        let kind = sealed_kind(block)
+                        // xAI's searches have no `action`, and it doesn't want them back.
+                        if kind == "reasoning" || kind == "web_search_call" && block.contains("\"action\"") { items.push(block.clone()) }
+                    },
                     .ToolCall { id, name, input } => {
                         items.push("{\"type\":\"function_call\",\"call_id\":${quoted(id)},\"name\":${quoted(name)},\"arguments\":${quoted(input)}}")
                     },
@@ -122,12 +128,13 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
     ]
     if chat.max_tokens is .Some(max) { fields.push("\"max_output_tokens\":$max") }
     if chat.effort is .Some(effort) { fields.push("\"reasoning\":{\"effort\":\"${effort_name(effort)}\"}") }
-    if !chat.tools.is_empty() {
+    if !chat.tools.is_empty() || chat.web_search {
         let tools: Vec<str> = []
         // Without `strict: false`, OpenAI makes optional fields required.
         for t in chat.tools {
             tools.push("{\"type\":\"function\",\"name\":${quoted(t.name)}${described(t)},\"parameters\":${t.schema},\"strict\":false}")
         }
+        if chat.web_search { tools.push("{\"type\":\"web_search\"}") }
         fields.push("\"tools\":${list(tools)}")
     }
     if chat.answer_schema is .Some(schema) {

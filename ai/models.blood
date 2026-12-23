@@ -81,6 +81,7 @@ priv fn call<F: Format>(model: Model, path: str, chat: Chat, emit: |move Event|)
     let config = http.StreamConfig { allow_http: local, allow_private_ips: local }
     if model.key.expose().is_empty() && !local { fail .Setup { why: "there is no API key for ${model.name}" } }
     if model.base.starts_with("https://api.x.ai/") && chat.has_pdf() { fail .Setup { why: "xAI only takes PDFs uploaded to it before, which Type O can't do yet" } }
+    if model.api == .Completions && chat.web_search { fail .Setup { why: "the Chat Completions format has no web search" } }
     let req = try { request(model, path, chat)? } catch {
         _ => fail .Setup { why: "the API key or a header has a character that isn't allowed" },
     }

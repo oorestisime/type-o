@@ -30,6 +30,7 @@ priv fn add(mut parts: Vec<Part>, move event: ai.Event) {
             parts.push(Part { kind: "tool-call", id: id.clone(), name: name.clone(), input: input.clone() })
         },
         .Sealed { block } => parts.push(Part { kind: "sealed", text: block.clone() }),
+        .Source { url, title } => parts.push(Part { kind: "source", text: url.clone(), name: title.clone() }),
         .Skipped { kind } => parts.push(Part { kind: "skipped", name: kind.clone() }),
         .Done { stop, usage } => {
             let tokens = Tokens {
@@ -148,6 +149,7 @@ priv fn call(provider: str, url: str) -> str needs { ai.Models } {
     model.base = url.clone()
     let chat = ai.Chat.new("Be \"brief\".")
     chat.effort = .Some(.High)
+    chat.web_search = provider != "completions"
     try {
         let picture = ai.Image.new(b"\x89PNG\r\n\x1a\n\xff\xfe\x00>?")?
         let files: Vec<ai.Attachment> = [picture.clone()]

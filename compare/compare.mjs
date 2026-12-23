@@ -29,17 +29,22 @@ async function reference(provider, file) {
   const body = lines.map(line => `data: ${line}\n\n`).join('')
   const fetch = async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } })
   const model = MODELS[provider]({ apiKey: 'unused', fetch })
-  const parts = [], beyond = new Set(), seals = new Set()
+  const parts = [], beyond = new Set(), seals = new Set(), sources = new Set()
   let stream
   try {
     ({ stream } = await model.doStream({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }))
-  } catch { return { parts, seals, error: true, beyond: [] } }
+  } catch { return { parts, seals, sources, error: true, beyond: [] } }
   let error = false
   const add = (kind, text) => {
     if (!text) return
     parts.at(-1)?.kind === kind ? (parts.at(-1).text += text) : parts.push({ kind, text })
   }
   for await (const part of stream) {
+    // Where the AI SDK keeps the pages that Anthropic and OpenAI cite. Its `source` parts list all that were found.
+    if (part.type === 'text-end') {
+      const { anthropic, openai } = part.providerMetadata ?? {}
+      for (const c of anthropic?.citations ?? openai?.annotations ?? []) if (c.type === 'web_search_result_location' || c.type === 'url_citation') sources.add(c.url)
+    }
     // What proves the thinking wasn't changed: a signature, or the thinking itself, encrypted.
     const meta = part.providerMetadata?.[provider]
     const seal = meta?.signature ?? meta?.redactedData ?? meta?.reasoningEncryptedContent
@@ -51,6 +56,10 @@ async function reference(provider, file) {
     else if (part.type === 'text-start') continue
     else if (part.type === 'text-delta') add('text', part.delta)
     else if (part.type === 'reasoning-delta') add('reasoning', part.delta)
+    else if (part.type === 'source' && part.sourceType === 'url') {
+      if (provider === 'xai') sources.add(part.url)
+    }
+    else if ((part.type === 'tool-call' || part.type === 'tool-result') && part.toolName === 'web_search') continue
     else if (part.type === 'tool-call' && part.providerExecuted) beyond.add('hosted tools')
     else if (part.type === 'tool-call') parts.push({ kind: 'tool-call', id: part.toolCallId, name: part.toolName, input: part.input })
     else if (part.type === 'finish' && part.finishReason.unified === 'interrupted') error = true
@@ -59,7 +68,7 @@ async function reference(provider, file) {
       parts.push({ kind: 'done', stop: STOPS[part.finishReason.unified], usage: { input: i.total, cache_read: i.cacheRead, cache_write: i.cacheWrite ?? 0, output: o.total, reasoning: o.reasoning ?? null } })
     } else if (!QUIET.has(part.type)) beyond.add(part.type === 'tool-result' ? 'hosted tools' : part.type)
   }
-  return { parts, seals, error, beyond: [...beyond] }
+  return { parts, seals, sources, error, beyond: [...beyond] }
 }
 
 // Tool input is JSON text: spacing doesn't matter, and a cut-off one is compared as it is.
@@ -68,7 +77,12 @@ const plain = part => part.kind === 'tool-call' ? { kind: part.kind, id: part.id
 const clean = part => part.kind === 'done' ? { kind: 'done', stop: part.stop.replace('Stop.', ''), usage: { ...part.usage, reasoning: part.usage.reasoning ?? 0 } } : plain(part)
 
 const sealOf = part => { const b = JSON.parse(part.text); return b.signature ?? b.data ?? b.encrypted_content }
-const HIDDEN = new Set(['skipped', 'sealed'])
+const HIDDEN = new Set(['skipped', 'sealed', 'source'])
+const join = parts => parts.reduce((all, p) => {
+  if (p.text !== undefined && all.at(-1)?.kind === p.kind) all.at(-1).text += p.text
+  else all.push({ ...p })
+  return all
+}, [])
 
 for (const provider of Object.keys(MODELS)) {
   const dir = at(`../fixtures/${provider}`)
@@ -80,8 +94,9 @@ for (const provider of Object.keys(MODELS)) {
     if (NOT_YET[file]) theirs.beyond.push(NOT_YET[file])
     const skipped = mine.parts.filter(p => p.kind === 'skipped').map(p => p.name)
     const seals = new Set(mine.parts.filter(p => p.kind === 'sealed').map(sealOf).filter(Boolean))
-    const a = { parts: theirs.parts.map(clean), seals: [...theirs.seals], error: theirs.error }
-    const b = { parts: mine.parts.filter(p => !HIDDEN.has(p.kind)).map(clean), seals: [...seals], error: mine.error !== '' }
+    const a = { parts: join(theirs.parts.map(clean)), seals: [...theirs.seals], sources: [...theirs.sources], error: theirs.error }
+    const cited = [...new Set(mine.parts.filter(p => p.kind === 'source').map(p => p.text))]
+    const b = { parts: join(mine.parts.filter(p => !HIDDEN.has(p.kind)).map(clean)), seals: [...seals], sources: cited, error: mine.error !== '' }
     const verdict = theirs.beyond.length || skipped.length ? 'not supported yet' : isDeepStrictEqual(a, b) ? 'same' : 'different'
     tally[verdict]++
     if (verbose || verdict === 'different') console.log(verdict.padEnd(18), file.replace('.chunks.txt', '').padEnd(52), [...new Set([...theirs.beyond, ...skipped])].join(', ') || mine.error)

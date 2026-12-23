@@ -13,6 +13,9 @@ pub struct Chat {
     /// Lets Claude reuse what it has already read, once there are tools or a second question. Reading
     /// it again costs about a tenth, and storing it a quarter more. Other providers do this themselves.
     pub cache: bool = true
+    /// Lets the model search the web. The provider does the searching and charges for it. Works with
+    /// Claude, GPT and Grok, but not in the Chat Completions format.
+    pub web_search: bool = false
     /// How many answers `run` may ask for before it gives up.
     pub max_steps: u64 = 20
     /// The JSON Schema the answer has to follow. `ask` sets this for you.
@@ -33,7 +36,7 @@ pub enum Message {
 @derive(Eq, Show)
 pub enum Part {
     Text { text: str },
-    /// Thinking, in the provider's own JSON.
+    /// Thinking or a web search, in the provider's own JSON.
     Sealed { block: str },
     ToolCall { id: str, name: str, input: str },
 }
@@ -53,9 +56,17 @@ pub struct Answer {
     /// Everything the model said, without its thinking or tool calls.
     pub text: str = ""
     pub parts: Vec<Part> = []
+    /// The web pages it cites, each one once.
+    pub sources: Vec<Source> = []
     pub stop: Stop = .Other
     pub usage: Usage = Usage {}
 }
+
+@derive(Eq, Show)
+pub struct Source { pub url: str, pub title: str }
+
+/// How often `send` goes on after Claude pauses a long search.
+priv const MAX_PAUSES: u64 = 10
 
 pub fn Chat.new(system: str) -> Chat { Chat { system: system.clone() } }
 
@@ -70,20 +81,30 @@ pub fn Chat.user_with(mut chat: Chat, text: str, move files: Vec<Attachment>) {
 /// fails, the conversation is left as it was.
 pub fn Chat.send(mut chat: Chat, model: Model, emit: |Event|) -> Answer needs { Models } fails { Error } {
     let answer = Answer {}
-    // The text still arriving; it becomes a part once something else follows it.
-    let open = ""
-    Models.answer(model, chat) { move event =>
-        emit(event)
-        add_event(mut answer, mut open, move event)
-    }?
-    close_text(mut answer, mut open)
-    chat.usage.add(answer.usage)
-    if !answer.parts.is_empty() { chat.messages.push(.Assistant { parts: answer.parts.clone() }) }
+    let before = chat.messages.len()
+    for _ in 0..MAX_PAUSES {
+        let had = answer.parts.len()
+        let earlier = answer.usage
+        // The text still arriving; it becomes a part once something else follows it.
+        let open = ""
+        let sent: Result<(), Error> = try Models.answer(model, chat) { move event =>
+            if !(event is .Done { stop: .Paused, .. }) { emit(event) }
+            add_event(mut answer, mut open, move event)
+        }
+        if sent is .Err(_) { chat.messages.truncate(before) }
+        sent?
+        close_text(mut answer, mut open)
+        chat.usage.add(answer.usage)
+        answer.usage.add(earlier)
+        chat.messages.truncate(before)
+        if !answer.parts.is_empty() { chat.messages.push(.Assistant { parts: answer.parts.clone() }) }
+        if answer.stop != .Paused || answer.parts.len() == had { break }
+    }
     answer
 }
 
-/// Asks for an answer as a value of your type, and adds it to the conversation. The model can't call
-/// tools here: use `run` first if it needs them. If it fails, the conversation is left as it was.
+/// Asks for an answer as a value of your type, and adds it to the conversation. It can search
+/// the web here but not call your tools: use `run` first if it needs them, and then it can't search. If it fails, the conversation is left as it was.
 pub fn Chat.ask<T: Schema + std.Json>(mut chat: Chat, model: Model) -> T needs { Models } fails { Error } {
     let schema = strict_schema_of<T>()
     // Providers only take an object, so anything else travels inside one.
@@ -96,11 +117,14 @@ pub fn Chat.ask<T: Schema + std.Json>(mut chat: Chat, model: Model) -> T needs {
     let sent: Result<Answer, Error> = try chat.send(model) { _ => {} }
     chat.answer_schema = .None
     let answer = match move sent { .Ok(answer) => answer, .Err(error) => fail error }
+    // It may have said something before it searched.
+    let json = answer.text.clone()
+    for part in answer.parts { if part is .Text { text } { json = text.clone() } }
     try {
         if wrapped {
-            let inner = raw_json(std.json.Cursor.new(std.bytes.of_str(answer.text)).field("answer")?)?
+            let inner = raw_json(std.json.Cursor.new(std.bytes.of_str(json)).field("answer")?)?
             std.json.decode<T>(inner)?
-        } else { std.json.decode<T>(answer.text)? }
+        } else { std.json.decode<T>(json)? }
     } catch {
         bad => {
             chat.messages.truncate(before)
@@ -111,7 +135,8 @@ pub fn Chat.ask<T: Schema + std.Json>(mut chat: Chat, model: Model) -> T needs {
 
 /// Asks for an answer and runs the tools the model calls until it is done. `handle` gets each call
 /// and returns what to tell the model. If `handle` fails, so does `run`: to let the model react to a
-/// problem, return a description of it instead. `usage` covers every step.
+/// problem, return a description of it instead. `usage` and `sources` cover
+/// every step.
 pub fn Chat.run<T: Toolset + std.Json>(mut chat: Chat, model: Model, handle: |move T| -> str fails E) -> Answer
     needs { Models }
     fails { Error, E } {
@@ -124,11 +149,14 @@ pub fn Chat.run_with<T: Toolset + std.Json>(mut chat: Chat, model: Model, handle
     fails { Error, E } {
     chat.tools = tools_of<T>()
     let usage = Usage {}
+    let sources: Vec<Source> = []
     for _ in 0..chat.max_steps {
         let answer = chat.send(model) { _ => {} }?
         usage.add(answer.usage)
+        for s in answer.sources { add_source(mut sources, s) }
         if answer.stop != .ToolCalls {
             answer.usage = usage
+            answer.sources = sources
             return answer
         }
         let results: Vec<ToolResult> = []
@@ -174,8 +202,14 @@ priv fn add_event(mut answer: Answer, mut open: str, move event: Event) {
             answer.stop = stop
             answer.usage = usage
         },
+        .Source { url, title } => add_source(mut answer.sources, Source { url, title }),
         .Reasoning { .. } | .Skipped { .. } => {},
     }
+}
+
+priv fn add_source(mut sources: Vec<Source>, source: Source) {
+    for known in sources { if known.url == source.url { return } }
+    sources.push(source.clone())
 }
 
 priv fn close_text(mut answer: Answer, mut open: str) {

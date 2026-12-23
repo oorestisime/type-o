@@ -11,6 +11,8 @@ pub struct Anthropic {
     /// By the index of their content block.
     priv tools: Map<u64, OpenTool> = Map.new()
     priv thoughts: Map<u64, OpenThought> = Map.new()
+    /// Web searches, which Anthropic runs itself.
+    priv searches: Map<u64, OpenTool> = Map.new()
     /// The open message's id.
     priv message: Option<str> = .None
     priv stop: Stop = .Other
@@ -45,6 +47,11 @@ impl Format for Anthropic {
                     "input_json_delta" => {
                         let more = delta.field("partial_json")?.as_str()?
                         let _ = f.tools.modify(event.field("index")?.as_u64()?) { mut tool => tool.input.push(more) }
+                        let _ = f.searches.modify(event.field("index")?.as_u64()?) { mut search => search.input.push(more) }
+                    },
+                    "citations_delta" => {
+                        let citation = delta.field("citation")?
+                        if string_at(citation, "type")? == "web_search_result_location" { send_source(citation, emit)? }
                     },
                     _ => {},
                 }
@@ -52,6 +59,10 @@ impl Format for Anthropic {
             "content_block_stop" => {
                 let index = event.field("index")?.as_u64()?
                 close_tool(mut f, index, emit)
+                if f.searches.remove(index) is .Some(search) {
+                    let input = if is_object(search.input) { search.input } else { "{}" }
+                    emit(.Sealed { block: "{\"type\":\"server_tool_use\",\"id\":${std.json.encode(search.id)},\"name\":\"web_search\",\"input\":$input}" })
+                }
                 if f.thoughts.remove(index) is .Some(thought) {
                     let text = std.json.encode(thought.text)
                     let signature = std.json.encode(thought.signature)
@@ -92,6 +103,7 @@ priv fn start_message(mut f: Anthropic, message: std.json.Cursor) fails { std.js
     f.message = .Some(id)
     f.tools.clear()
     f.thoughts.clear()
+    f.searches.clear()
     f.stop = .Other
     f.usage = Usage {}
     f.uncached = 0
@@ -104,19 +116,23 @@ priv fn start_block(mut f: Anthropic, index: u64, block: std.json.Cursor, emit: 
         "thinking" => f.thoughts.insert(index, OpenThought {
             text: block.str_or("thinking", "")?, signature: block.str_or("signature", "")?,
         }),
-        "redacted_thinking" => emit(.Sealed { block: raw_json(block)? }),
-        "tool_use" => {
-            let input = ""
-            // Usually `{}` here, with the real input in the deltas that follow.
-            if block.opt_field("input")? is .Some(whole) {
-                let fields = whole
-                if fields.next_field()? is .Some(_) { input = raw_json(whole)? }
-            }
-            let tool = OpenTool { id: block.field("id")?.as_str()?, name: block.field("name")?.as_str()?, input }
-            f.tools.insert(index, tool)
-        },
+        "redacted_thinking" | "web_search_tool_result" => emit(.Sealed { block: raw_json(block)? }),
+        "tool_use" => f.tools.insert(index, open_tool(block)?),
+        "server_tool_use" => if string_at(block, "name")? == "web_search" {
+            f.searches.insert(index, open_tool(block)?)
+        } else { emit(.Skipped { kind: "server_tool_use" }) },
         kind => emit(.Skipped { kind: kind.clone() }),
     }
+}
+
+priv fn open_tool(block: std.json.Cursor) -> OpenTool fails { std.json.Bad } {
+    let input = ""
+    // Usually `{}` here, with the real input in the deltas that follow.
+    if block.opt_field("input")? is .Some(whole) {
+        let fields = whole
+        if fields.next_field()? is .Some(_) { input = raw_json(whole)? }
+    }
+    OpenTool { id: block.field("id")?.as_str()?, name: block.field("name")?.as_str()?, input }
 }
 
 priv fn close_tool(mut f: Anthropic, index: u64, emit: |move Event|) {
@@ -139,7 +155,8 @@ priv fn read_usage(mut f: Anthropic, usage: std.json.Cursor) fails { std.json.Ba
 
 priv fn stop_of(reason: str) -> Stop {
     match reason {
-        "end_turn" | "stop_sequence" | "pause_turn" => .End,
+        "end_turn" | "stop_sequence" => .End,
+        "pause_turn" => .Paused,
         "tool_use" => .ToolCalls,
         "max_tokens" | "model_context_window_exceeded" => .Length,
         "refusal" => .Refused,

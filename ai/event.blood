@@ -8,21 +8,23 @@ pub enum Event {
     Text { text: str },
     /// More of the model's thinking.
     Reasoning { text: str },
-    /// A finished stretch of thinking in the provider's own JSON, often signed or encrypted. The next
-    /// request has to send it back unchanged.
+    /// A finished stretch of thinking or a web search, in the provider's own JSON and often signed or
+    /// encrypted. The next request has to send it back unchanged.
     Sealed { block: str },
     /// A tool the model wants run. `input` is JSON text, sent once it is complete. It can be cut
     /// short when the answer stops with `.Length`.
     ToolCall { id: str, name: str, input: str },
+    /// A web page the answer cites. It can come more than once.
+    Source { url: str, title: str },
     /// Something this library doesn't read yet, by the provider's name for it.
     Skipped { kind: str },
     /// The answer is complete.
     Done { stop: Stop, usage: Usage },
 }
 
-/// Why the model stopped.
+/// Why the model stopped. `Paused` is Claude taking a break in a long search; `send` picks it up again.
 @derive(Copy, Eq, Show)
-pub enum Stop { End, ToolCalls, Length, Refused, Failed, Other }
+pub enum Stop { End, ToolCalls, Length, Refused, Failed, Paused, Other }
 
 /// Tokens used. `input` includes the cached ones.
 @derive(Copy, Eq, Show)

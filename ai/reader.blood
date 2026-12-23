@@ -44,6 +44,11 @@ priv fn send_reasoning(text: str, emit: |move Event|) {
     if !text.is_empty() { emit(.Reasoning { text: text.clone() }) }
 }
 
+priv fn send_source(citation: std.json.Cursor, emit: |move Event|) fails { std.json.Bad } {
+    let url = string_at(citation, "url")?
+    if !url.is_empty() { emit(.Source { url, title: string_at(citation, "title")? }) }
+}
+
 /// A field that is text; missing, null and anything else are all empty.
 priv fn string_at(from: std.json.Cursor, name: str) -> str fails { std.json.Bad } {
     let .Some(value) = from.opt_field(name)? else { return "" }

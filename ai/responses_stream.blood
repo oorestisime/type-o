@@ -26,6 +26,10 @@ impl Format for Responses {
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                 send_reasoning(event.field("delta")?.as_str()?, emit)
             },
+            "response.output_text.annotation.added" => {
+                let citation = event.field("annotation")?
+                if string_at(citation, "type")? == "url_citation" { send_source(citation, emit)? }
+            },
             "response.output_item.done" => {
                 read_item(mut f, event.field("output_index")?.as_u64()?, event.field("item")?, emit)?
             },
@@ -60,6 +64,13 @@ priv fn read_item(mut f: Responses, index: u64, item: std.json.Cursor, emit: |mo
             let parts = item.field("content")?
             while parts.next_elem()? is .Some(part) {
                 send_text(part.str_or("text", "")?, emit)
+                if part.opt_field("annotations")? is .Some(citations) {
+                    if citations.kind()? == .Array {
+                        while citations.next_elem()? is .Some(citation) {
+                            if string_at(citation, "type")? == "url_citation" { send_source(citation, emit)? }
+                        }
+                    }
+                }
                 let refusal = part.str_or("refusal", "")?
                 if !refusal.is_empty() {
                     f.refused = true
@@ -67,7 +78,7 @@ priv fn read_item(mut f: Responses, index: u64, item: std.json.Cursor, emit: |mo
                 }
             }
         },
-        "reasoning" => emit(.Sealed { block: raw_json(item)? }),
+        "reasoning" | "web_search_call" => emit(.Sealed { block: raw_json(item)? }),
         "function_call" => {
             f.called = true
             emit(.ToolCall {

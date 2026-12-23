@@ -174,3 +174,39 @@ test "running out of credit isn't temporary, unlike a rate limit" {
         assert Error.Provider { status: .Some(429), kind: kind.clone(), message: "", wait_ms: .None }.is_temporary() == temporary
     }
 }
+
+test "a paused search goes on by itself" {
+    let search = r#"{"type":"server_tool_use","id":"s1","name":"web_search","input":{}}"#
+    let page = Event.Source { url: "https://a.example", title: "A" }
+    let script: Vec<Vec<Event>> = [
+        [.Text { text: "Looking. " }, .Sealed { block: search.clone() }, done(.Paused)],
+        [.Text { text: "Found " }, page.clone(), .Text { text: "it." }, page.clone(), done(.End)],
+    ]
+    let heard: Vec<Event> = []
+    provide { Fake(move script) } {
+        let chat = Chat.new("")
+        chat.web_search = true
+        chat.user("Search")
+        let answer = chat.send(model()) { event => heard.push(event.clone()) }?
+        assert answer.text == "Looking. Found it."
+        assert answer.sources == [Source { url: "https://a.example", title: "A" }]
+        assert answer.usage == Usage { input: 20, output: 10 } && chat.usage == answer.usage
+        assert chat.messages.len() == 2
+        assert chat.messages[1] == Message.Assistant { parts: [
+            .Text { text: "Looking. " }, .Sealed { block: search }, .Text { text: "Found it." },
+        ] }
+    }
+    assert heard[heard.len() - 1] == done(.End) && !heard.contains(done(.Paused))
+}
+
+test "ask can search first and say so" {
+    let script: Vec<Vec<Event>> = [
+        [.Text { text: "Let me check." }, .Sealed { block: "{}" }, .Text { text: r#"{"answer":3}"# }, done(.End)],
+    ]
+    provide { Fake(move script) } {
+        let chat = Chat.new("")
+        chat.web_search = true
+        chat.user("How many?")
+        assert chat.ask<u64>(model())? == 3
+    }
+}

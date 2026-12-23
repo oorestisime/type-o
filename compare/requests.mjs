@@ -39,6 +39,14 @@ const anthropicTurns = [
   ],
 ]
 anthropicTurns.push(anthropicTurns[1].map(e => e.delta?.type === 'text_delta' ? { ...e, delta: { ...e.delta, text: forecast } } : e))
+// The second answer also searches the web. What the search found has to go back with the next question.
+anthropicTurns[1].splice(1, 0,
+  { type: 'content_block_start', index: 5, content_block: { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: {} } },
+  { type: 'content_block_delta', index: 5, delta: { type: 'input_json_delta', partial_json: '{"query":"Αθήνα ☂"}' } },
+  { type: 'content_block_stop', index: 5 },
+  { type: 'content_block_start', index: 6, content_block: { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: [{ type: 'web_search_result', url: 'https://a.example/', title: 'A', encrypted_content: 'ZQ==', page_age: null }] } },
+  { type: 'content_block_stop', index: 6 },
+)
 const response = (id, status, more) => ({ id, object: 'response', created_at: 1, model: 'm', status, output: [], ...more })
 const usage = { input_tokens: 5, output_tokens: 9, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 3 }, total_tokens: 14 }
 const responsesTurns = [
@@ -82,6 +90,10 @@ const completionsTurns = [
   [chunk({ role: 'assistant', content: forecast }), ...last('stop')],
 ]
 
+responsesTurns[1].splice(1, 0, { type: 'response.output_item.done', output_index: 7, item: { type: 'web_search_call', id: 'ws_1', status: 'completed', action: { type: 'search', query: 'Αθήνα ☂' } } })
+const xaiTurns = JSON.parse(JSON.stringify(responsesTurns))
+xaiTurns[1][1].item = { type: 'web_search_call', id: 'fc_1', call_id: '', name: 'web_search', arguments: '{"query":"Αθήνα ☂"}', status: 'completed' }
+
 const seen = []
 let turns, busy
 const server = createServer(async (req, res) => {
@@ -117,6 +129,8 @@ const theirs = (provider, model) => async () => {
   const question = ask(provider)
   const providerOptions = { openai: { store: false, include: ['reasoning.encrypted_content'] }, xai: { store: false }, anthropic: { cacheControl: { type: 'ephemeral' } } }
   const tools = { Weather: tool({ description: 'Get the weather for a city.', inputSchema: z.object({ city: z.string(), days: z.number().int().min(0).optional() }), execute: async ({ city }) => `sunny in ${city}`, ...(provider !== 'completions' && { toModelOutput: ({ output }) => ({ type: 'content', value: [{ type: 'text', text: output }, { type: 'file', mediaType: 'image/png', data: { type: 'data', data: picture } }] }) }) }) }
+  const search = { anthropic: () => createAnthropic().tools.webSearch_20250305({}), openai: () => createOpenAI().tools.webSearch({}), xai: () => createXai().tools.webSearch({}) }[provider]
+  if (search) tools.web_search = search()
   const result = streamText({
     model, instructions: 'Be "brief".', messages: [question], stopWhen: stepCountIs(5), reasoning: 'high', providerOptions, tools,
   })
@@ -134,11 +148,14 @@ const theirs = (provider, model) => async () => {
 function settle({ path, body }) {
   if ((body.tool_choice?.type ?? body.tool_choice) === 'auto') delete body.tool_choice // The default.
   delete body.max_tokens // The AI SDK keeps a table of limits; Type O asks for 32,000.
+  // It also asks OpenAI for every page a search found; Type O keeps to the ones the answer cites.
+  if (body.include) body.include = body.include.filter(name => name !== 'web_search_call.action.sources')
   delete body.reasoning?.summary // The AI SDK also asks for a summary of the thinking when `effort` is set.
   delete body.thinking // Added by the AI SDK when thinking is sent back.
   for (const t of body.tools) {
     delete t.strict // Type O always sends `false`. The AI SDK leaves it out for xAI.
     delete t.eager_input_streaming // An optional Anthropic speed-up.
+    if (t.type?.startsWith('web_search')) continue
     const schema = t.input_schema ?? t.parameters ?? t.function.parameters
     delete schema.$schema
   }
@@ -165,7 +182,7 @@ const check = (name, ok, detail = '') => { console.log(ok ? 'same     ' : 'DIFFE
 for (const [provider, model, script] of [
   ['anthropic', createAnthropic({ apiKey: 'KEY', baseURL: url })('claude-opus-5-6'), anthropicTurns],
   ['openai', createOpenAI({ apiKey: 'KEY', baseURL: url }).responses('gpt-5.4'), responsesTurns],
-  ['xai', createXai({ apiKey: 'KEY', baseURL: url }).responses('grok-4.7'), responsesTurns],
+  ['xai', createXai({ apiKey: 'KEY', baseURL: url }).responses('grok-4.7'), xaiTurns],
   ['completions', createOpenAICompatible({ name: 'completions', apiKey: 'KEY', baseURL: url, includeUsage: true, supportsStructuredOutputs: true }).chatModel('some-model'), completionsTurns],
 ]) {
   turns = script
