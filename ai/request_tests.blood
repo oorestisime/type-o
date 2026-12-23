@@ -1,0 +1,53 @@
+namespace ai
+
+@derive(std.Json, Toolset)
+priv enum Camera {
+    /// Look at the screen.
+    Look,
+}
+
+test "a tool can show a picture, in every format" {
+    let script: Vec<Vec<Event>> = [
+        [.ToolCall { id: "a", name: "Look", input: "{}" }, .ToolCall { id: "b", name: "Look", input: "{}" }, .Done { stop: .ToolCalls, usage: Usage {} }],
+        [.Text { text: "A cat." }, .Done { stop: .End, usage: Usage {} }],
+    ]
+    let chat = Chat.new("")
+    chat.user("What's on screen?")
+    let png = Image.new(b"\x89PNG\r\n\x1a\n")?
+    let shots: u64 = 0
+    provide { Fake(move script) } {
+        let answer = chat.run_with<Camera>(anthropic("m", "k")) { move _ =>
+            shots += 1
+            Output { text: if shots == 1 { "Here." } else { "" }, files: [png.clone()] }
+        }?
+        assert answer.text == "A cat."
+    }
+    let image = r#"{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}"#
+    let claude = request_body(anthropic("m", "k"), chat)
+    assert claude.contains("\"tool_use_id\":\"a\",\"content\":[{\"type\":\"text\",\"text\":\"Here.\"},$image]")
+    assert claude.contains("\"tool_use_id\":\"b\",\"content\":[$image]")
+    assert request_body(openai("m", "k"), chat).contains(r#""call_id":"b","output":[{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}]"#)
+    // Every tool has to answer before anything else is said.
+    assert request_body(Model.at(.Completions, "http://localhost/v1", "m", ""), chat).contains(r#"{"role":"tool","tool_call_id":"a","content":"Here."},{"role":"tool","tool_call_id":"b","content":"See the file below."},{"role":"user","content":[{"type":"text","text":"From tool call a:"},{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}},{"type":"text","text":"From tool call b:"},{"#)
+}
+
+test "Claude caches a conversation that goes on, and only that" {
+    let model = anthropic("m", "k")
+    let chat = Chat.new("")
+    chat.user("Hi")
+    assert !request_body(model, chat).contains("cache_control")
+    chat.messages.push(.Assistant { parts: [.Text { text: "Hello" }] })
+    chat.user("Bye")
+    assert request_body(model, chat).contains(r#""cache_control":{"type":"ephemeral"}"#)
+    assert !request_body(openai("m", "k"), chat).contains("cache_control")
+    chat.cache = false
+    assert !request_body(model, chat).contains("cache_control")
+}
+
+test "effort goes where each format wants it" {
+    let chat = Chat.new("")
+    chat.effort = .Some(.XHigh)
+    assert request_body(anthropic("m", "k"), chat).contains(r#""output_config":{"effort":"xhigh"}"#)
+    assert request_body(openai("m", "k"), chat).contains(r#""reasoning":{"effort":"xhigh"}"#)
+    assert request_body(Model.at(.Completions, "http://localhost/v1", "m", ""), chat).contains(r#""reasoning_effort":"xhigh""#)
+}

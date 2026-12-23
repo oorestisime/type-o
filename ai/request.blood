@@ -16,11 +16,9 @@ priv fn messages_body(model: Model, chat: Chat) -> str {
     let messages: Vec<str> = []
     for message in chat.messages {
         messages.push(match message {
-            .User { text, images } => {
+            .User { text, files } => {
                 // Claude does best with pictures before the question about them.
-                let blocks = images.map { i =>
-                    "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"${i.kind}\",\"data\":\"${i.data}\"}}"
-                }
+                let blocks = files.map { f => messages_file(f) }
                 blocks.push("{\"type\":\"text\",\"text\":${quoted(text)}}")
                 "{\"role\":\"user\",\"content\":${list(blocks)}}"
             },
@@ -47,7 +45,14 @@ priv fn messages_body(model: Model, chat: Chat) -> str {
                 let blocks: Vec<str> = []
                 for r in results {
                     let failed = if r.failed { ",\"is_error\":true" } else { "" }
-                    blocks.push("{\"type\":\"tool_result\",\"tool_use_id\":${quoted(r.id)},\"content\":${quoted(r.output)}$failed}")
+                    let content = if r.files.is_empty() { quoted(r.output) } else {
+                        let shown: Vec<str> = []
+                        // Claude refuses empty text.
+                        if !r.output.is_empty() { shown.push("{\"type\":\"text\",\"text\":${quoted(r.output)}}") }
+                        for f in r.files { shown.push(messages_file(f)) }
+                        list(shown)
+                    }
+                    blocks.push("{\"type\":\"tool_result\",\"tool_use_id\":${quoted(r.id)},\"content\":$content$failed}")
                 }
                 "{\"role\":\"user\",\"content\":${list(blocks)}}"
             },
@@ -65,8 +70,12 @@ priv fn messages_body(model: Model, chat: Chat) -> str {
         for t in chat.tools { tools.push("{\"name\":${quoted(t.name)}${described(t)},\"input_schema\":${t.schema}}") }
         fields.push("\"tools\":${list(tools)}")
     }
-    if chat.answer_schema is .Some(schema) {
-        fields.push("\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":$schema}}")
+    if chat.cache && (!chat.tools.is_empty() || chat.messages.len() > 1) { fields.push("\"cache_control\":{\"type\":\"ephemeral\"}") }
+    let output: Vec<str> = []
+    if chat.effort is .Some(effort) { output.push("\"effort\":\"${effort_name(effort)}\"") }
+    if chat.answer_schema is .Some(schema) { output.push("\"format\":{\"type\":\"json_schema\",\"schema\":$schema}") }
+    if !output.is_empty() { fields.push("\"output_config\":{${std.text.join(output, ",")}}") }
+    if chat.answer_schema is .Some(_) {
         if !chat.tools.is_empty() { fields.push("\"tool_choice\":{\"type\":\"none\"}") }
     }
     "{${std.text.join(fields, ",")}}"
@@ -77,8 +86,8 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
     if !chat.system.is_empty() { items.push("{\"role\":\"system\",\"content\":${quoted(chat.system)}}") }
     for message in chat.messages {
         match message {
-            .User { text, images } => {
-                let blocks = images.map { i => "{\"type\":\"input_image\",\"image_url\":\"${data_url(i)}\"}" }
+            .User { text, files } => {
+                let blocks = files.map { f => responses_file(f) }
                 blocks.push("{\"type\":\"input_text\",\"text\":${quoted(text)}}")
                 items.push("{\"role\":\"user\",\"content\":${list(blocks)}}")
             },
@@ -93,7 +102,13 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
                 }
             },
             .Tools { results } => for r in results {
-                items.push("{\"type\":\"function_call_output\",\"call_id\":${quoted(r.id)},\"output\":${quoted(r.output)}}")
+                let output = if r.files.is_empty() { quoted(r.output) } else {
+                    let shown: Vec<str> = []
+                    if !r.output.is_empty() { shown.push("{\"type\":\"input_text\",\"text\":${quoted(r.output)}}") }
+                    for f in r.files { shown.push(responses_file(f)) }
+                    list(shown)
+                }
+                items.push("{\"type\":\"function_call_output\",\"call_id\":${quoted(r.id)},\"output\":$output}")
             },
         }
     }
@@ -106,6 +121,7 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
         "\"stream\":true",
     ]
     if chat.max_tokens is .Some(max) { fields.push("\"max_output_tokens\":$max") }
+    if chat.effort is .Some(effort) { fields.push("\"reasoning\":{\"effort\":\"${effort_name(effort)}\"}") }
     if !chat.tools.is_empty() {
         let tools: Vec<str> = []
         // Without `strict: false`, OpenAI makes optional fields required.
@@ -127,10 +143,10 @@ priv fn completions_body(model: Model, chat: Chat) -> str {
     for message in chat.messages {
         match message {
             // Servers that only know text may not take a list.
-            .User { text, images } => if images.is_empty() {
+            .User { text, files } => if files.is_empty() {
                 messages.push("{\"role\":\"user\",\"content\":${quoted(text)}}")
             } else {
-                let blocks = images.map { i => "{\"type\":\"image_url\",\"image_url\":{\"url\":\"${data_url(i)}\"}}" }
+                let blocks = files.map { f => completions_file(f) }
                 blocks.push("{\"type\":\"text\",\"text\":${quoted(text)}}")
                 messages.push("{\"role\":\"user\",\"content\":${list(blocks)}}")
             },
@@ -156,8 +172,17 @@ priv fn completions_body(model: Model, chat: Chat) -> str {
                 let tools = if calls.is_empty() { "" } else { ",\"tool_calls\":${list(calls)}" }
                 messages.push("{\"role\":\"assistant\",\"content\":$content$thinking$tools}")
             },
-            .Tools { results } => for r in results {
-                messages.push("{\"role\":\"tool\",\"tool_call_id\":${quoted(r.id)},\"content\":${quoted(r.output)}}")
+            .Tools { results } => {
+                // A tool can only answer in text here, so what it shows follows as if the user sent it.
+                let shown: Vec<str> = []
+                for r in results {
+                    let said = if r.output.is_empty() && !r.files.is_empty() { "See the file below." } else { r.output.clone() }
+                    messages.push("{\"role\":\"tool\",\"tool_call_id\":${quoted(r.id)},\"content\":${quoted(said)}}")
+                    if r.files.is_empty() { continue }
+                    shown.push("{\"type\":\"text\",\"text\":${quoted("From tool call ${r.id}:")}}")
+                    for f in r.files { shown.push(completions_file(f)) }
+                }
+                if !shown.is_empty() { messages.push("{\"role\":\"user\",\"content\":${list(shown)}}") }
             },
         }
     }
@@ -173,6 +198,7 @@ priv fn completions_body(model: Model, chat: Chat) -> str {
         let name = if model.base.starts_with("https://api.openai.com/") { "max_completion_tokens" } else { "max_tokens" }
         fields.push("\"$name\":$max")
     }
+    if chat.effort is .Some(effort) { fields.push("\"reasoning_effort\":\"${effort_name(effort)}\"") }
     if !chat.tools.is_empty() {
         let tools: Vec<str> = []
         for t in chat.tools {
@@ -187,7 +213,28 @@ priv fn completions_body(model: Model, chat: Chat) -> str {
     "{${std.text.join(fields, ",")}}"
 }
 
-priv fn data_url(image: Image) -> str { "data:${image.kind};base64,${image.data}" }
+priv fn messages_file(file: Attachment) -> str {
+    let source = "\"source\":{\"type\":\"base64\",\"media_type\":\"${file.kind}\",\"data\":\"${file.data}\"}"
+    if is_pdf(file) { "{\"type\":\"document\",$source,\"title\":${quoted(file.name)}}" } else { "{\"type\":\"image\",$source}" }
+}
+
+priv fn responses_file(file: Attachment) -> str {
+    if is_pdf(file) { "{\"type\":\"input_file\",\"filename\":${quoted(file.name)},\"file_data\":\"${data_url(file)}\"}" }
+    else { "{\"type\":\"input_image\",\"image_url\":\"${data_url(file)}\"}" }
+}
+
+priv fn completions_file(file: Attachment) -> str {
+    if is_pdf(file) { "{\"type\":\"file\",\"file\":{\"filename\":${quoted(file.name)},\"file_data\":\"${data_url(file)}\"}}" }
+    else { "{\"type\":\"image_url\",\"image_url\":{\"url\":\"${data_url(file)}\"}}" }
+}
+
+priv fn is_pdf(file: Attachment) -> bool { file.kind == "application/pdf" }
+
+priv fn data_url(file: Attachment) -> str { "data:${file.kind};base64,${file.data}" }
+
+priv fn effort_name(effort: Effort) -> str {
+    match effort { .Low => "low", .Medium => "medium", .High => "high", .XHigh => "xhigh", .Max => "max" }
+}
 
 priv fn quoted(text: str) -> str { std.json.encode(text) }
 

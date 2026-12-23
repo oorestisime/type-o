@@ -111,17 +111,19 @@ const typeO = provider => new Promise(done => {
   child.on('close', () => done(out.trim()))
 })
 const picture = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 0x1a, 10, 0xff, 0xfe, 0, 0x3e, 0x3f])
-const question = { role: 'user', content: [{ type: 'file', mediaType: 'image/png', data: picture }, { type: 'text', text: 'Umbrella in Αθήνα?\n☂' }] }
-const theirs = model => async () => {
-  const options = { store: false, include: ['reasoning.encrypted_content'] }
-  const tools = { Weather: tool({ description: 'Get the weather for a city.', inputSchema: z.object({ city: z.string(), days: z.number().int().min(0).optional() }), execute: async ({ city }) => `sunny in ${city}` }) }
+const ask = provider => ({ role: 'user', content: [{ type: 'file', mediaType: 'image/png', data: picture }, ...(provider === 'xai' ? [] : [{ type: 'file', mediaType: 'application/pdf', filename: 'document.pdf', data: pdf }]), { type: 'text', text: 'Umbrella in Αθήνα?\n☂' }] })
+const pdf = Uint8Array.from([...Buffer.from('%PDF-1.7\n'), 0xff])
+const theirs = (provider, model) => async () => {
+  const question = ask(provider)
+  const providerOptions = { openai: { store: false, include: ['reasoning.encrypted_content'] }, xai: { store: false }, anthropic: { cacheControl: { type: 'ephemeral' } } }
+  const tools = { Weather: tool({ description: 'Get the weather for a city.', inputSchema: z.object({ city: z.string(), days: z.number().int().min(0).optional() }), execute: async ({ city }) => `sunny in ${city}`, ...(provider !== 'completions' && { toModelOutput: ({ output }) => ({ type: 'content', value: [{ type: 'text', text: output }, { type: 'file', mediaType: 'image/png', data: { type: 'data', data: picture } }] }) }) }) }
   const result = streamText({
-    model, instructions: 'Be "brief".', messages: [question], stopWhen: stepCountIs(5), providerOptions: { openai: options, xai: { store: false } }, tools,
+    model, instructions: 'Be "brief".', messages: [question], stopWhen: stepCountIs(5), reasoning: 'high', providerOptions, tools,
   })
   const said = await result.text
   const messages = (await result.steps).flatMap(step => step.response.messages)
   const typed = streamText({
-    model, instructions: 'Be "brief".', providerOptions: { openai: options, xai: { store: false } }, tools, toolChoice: 'none',
+    model, instructions: 'Be "brief".', reasoning: 'high', providerOptions, tools, toolChoice: 'none',
     messages: [question, ...messages, { role: 'user', content: 'As a forecast?' }],
     output: Output.object({ schema: z.object({ city: z.string().describe("The city's name in English."), sky: z.enum(['Sunny', 'Rainy']), warning: z.string().nullable(), tips: z.array(z.string()) }) }),
   })
@@ -132,6 +134,7 @@ const theirs = model => async () => {
 function settle({ path, body }) {
   if ((body.tool_choice?.type ?? body.tool_choice) === 'auto') delete body.tool_choice // The default.
   delete body.max_tokens // The AI SDK keeps a table of limits; Type O asks for 32,000.
+  delete body.reasoning?.summary // The AI SDK also asks for a summary of the thinking when `effort` is set.
   delete body.thinking // Added by the AI SDK when thinking is sent back.
   for (const t of body.tools) {
     delete t.strict // Type O always sends `false`. The AI SDK leaves it out for xAI.
@@ -139,7 +142,7 @@ function settle({ path, body }) {
     const schema = t.input_schema ?? t.parameters ?? t.function.parameters
     delete schema.$schema
   }
-  const answer = (body.output_config ?? body.text)?.format.schema ?? body.response_format?.json_schema.schema
+  const answer = (body.output_config ?? body.text)?.format?.schema ?? body.response_format?.json_schema.schema
   delete answer?.$schema
   // Two ways to say "or null"; Type O's also works for enums and structs.
   for (const field of Object.values(answer?.properties ?? {})) {
@@ -166,7 +169,7 @@ for (const [provider, model, script] of [
   ['completions', createOpenAICompatible({ name: 'completions', apiKey: 'KEY', baseURL: url, includeUsage: true, supportsStructuredOutputs: true }).chatModel('some-model'), completionsTurns],
 ]) {
   turns = script
-  const a = await record(theirs(model))
+  const a = await record(theirs(provider, model))
   busy = true
   const b = await record(() => typeO(provider))
   check(`${provider}: final answer, after one "overloaded" reply`, b.said.includes(JSON.stringify(a.said.said)), b.said)

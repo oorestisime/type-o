@@ -8,6 +8,11 @@ pub struct Chat {
     pub tools: Vec<ToolSpec> = []
     /// The longest answer to accept, in tokens. `.None` leaves it to the provider.
     pub max_tokens: Option<u64> = .None
+    /// `.None` leaves it to the provider.
+    pub effort: Option<Effort> = .None
+    /// Lets Claude reuse what it has already read, once there are tools or a second question. Reading
+    /// it again costs about a tenth, and storing it a quarter more. Other providers do this themselves.
+    pub cache: bool = true
     /// How many answers `run` may ask for before it gives up.
     pub max_steps: u64 = 20
     /// The JSON Schema the answer has to follow. `ask` sets this for you.
@@ -18,7 +23,7 @@ pub struct Chat {
 
 @derive(Eq, Show)
 pub enum Message {
-    User { text: str, images: Vec<Image> },
+    User { text: str, files: Vec<Attachment> },
     Assistant { parts: Vec<Part> },
     /// What the tools said, one result for each call in the message before.
     Tools { results: Vec<ToolResult> },
@@ -34,7 +39,14 @@ pub enum Part {
 }
 
 @derive(Eq, Show)
-pub struct ToolResult { pub id: str, pub output: str, pub failed: bool = false }
+pub struct ToolResult { pub id: str, pub output: str, pub failed: bool = false, pub files: Vec<Attachment> = [] }
+
+/// What a tool tells and shows the model.
+pub struct Output { pub text: str = "", pub files: Vec<Attachment> = [] }
+
+/// How hard the model thinks. More costs more and takes longer. Not every model knows every level.
+@derive(Copy, Eq, Show)
+pub enum Effort { Low, Medium, High, XHigh, Max }
 
 @derive(Eq, Show)
 pub struct Answer {
@@ -47,11 +59,11 @@ pub struct Answer {
 
 pub fn Chat.new(system: str) -> Chat { Chat { system: system.clone() } }
 
-pub fn Chat.user(mut chat: Chat, text: str) { chat.messages.push(.User { text: text.clone(), images: [] }) }
+pub fn Chat.user(mut chat: Chat, text: str) { chat.messages.push(.User { text: text.clone(), files: [] }) }
 
-/// Says something and shows pictures with it.
-pub fn Chat.user_with(mut chat: Chat, text: str, move images: Vec<Image>) {
-    chat.messages.push(.User { text: text.clone(), images })
+/// Says something and shows pictures or PDFs with it.
+pub fn Chat.user_with(mut chat: Chat, text: str, move files: Vec<Attachment>) {
+    chat.messages.push(.User { text: text.clone(), files })
 }
 
 /// Asks for one answer, passing on each piece as it arrives, and adds it to the conversation. If it
@@ -103,6 +115,13 @@ pub fn Chat.ask<T: Schema + std.Json>(mut chat: Chat, model: Model) -> T needs {
 pub fn Chat.run<T: Toolset + std.Json>(mut chat: Chat, model: Model, handle: |move T| -> str fails E) -> Answer
     needs { Models }
     fails { Error, E } {
+    chat.run_with<T>(model) { move tool => Output { text: handle(move tool)? } }?
+}
+
+/// Like `run`, for tools that can also show the model pictures or PDFs, such as a screenshot.
+pub fn Chat.run_with<T: Toolset + std.Json>(mut chat: Chat, model: Model, handle: |move T| -> Output fails E) -> Answer
+    needs { Models }
+    fails { Error, E } {
     chat.tools = tools_of<T>()
     let usage = Usage {}
     for _ in 0..chat.max_steps {
@@ -117,7 +136,10 @@ pub fn Chat.run<T: Toolset + std.Json>(mut chat: Chat, model: Model, handle: |mo
             let .ToolCall { id, name, input } = part else { continue }
             let call: Result<T, std.json.Bad> = try tool_call<T>(name, input)
             results.push(match move call {
-                .Ok(tool) => ToolResult { id: id.clone(), output: handle(move tool)? },
+                .Ok(tool) => {
+                    let Output { text, files } = handle(move tool)?
+                    ToolResult { id: id.clone(), output: text, files }
+                },
                 .Err(bad) => ToolResult {
                     id: id.clone(), failed: true,
                     output: "No tool `$name` takes this input. Check the name and the schema. ($bad)",

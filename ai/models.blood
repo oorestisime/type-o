@@ -80,6 +80,7 @@ priv fn call<F: Format>(model: Model, path: str, chat: Chat, emit: |move Event|)
     let local = model.base.starts_with("http://localhost") || model.base.starts_with("http://127.0.0.1")
     let config = http.StreamConfig { allow_http: local, allow_private_ips: local }
     if model.key.expose().is_empty() && !local { fail .Setup { why: "there is no API key for ${model.name}" } }
+    if model.base.starts_with("https://api.x.ai/") && chat.has_pdf() { fail .Setup { why: "xAI only takes PDFs uploaded to it before, which Type O can't do yet" } }
     let req = try { request(model, path, chat)? } catch {
         _ => fail .Setup { why: "the API key or a header has a character that isn't allowed" },
     }
@@ -97,6 +98,17 @@ priv fn call<F: Format>(model: Model, path: str, chat: Chat, emit: |move Event|)
         let .Some(bytes) = chunk else { return reader.end(emit)? }
         reader.feed(bytes, emit)?
     }
+}
+
+priv fn Chat.has_pdf(chat: Chat) -> bool {
+    for message in chat.messages {
+        match message {
+            .User { files, .. } => for f in files { if is_pdf(f) { return true } },
+            .Tools { results } => for r in results { for f in r.files { if is_pdf(f) { return true } } },
+            .Assistant { .. } => {},
+        }
+    }
+    false
 }
 
 priv fn request(model: Model, path: str, chat: Chat) -> http.ClientRequest fails { http.InvalidHeader } {

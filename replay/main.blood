@@ -147,10 +147,19 @@ priv fn call(provider: str, url: str) -> str needs { ai.Models } {
     }
     model.base = url.clone()
     let chat = ai.Chat.new("Be \"brief\".")
+    chat.effort = .Some(.High)
     try {
-        chat.user_with("Umbrella in Αθήνα?\n☂", [ai.Image.new(b"\x89PNG\r\n\x1a\n\xff\xfe\x00>?")?])
-        let answer = chat.run<Tool>(model) { move tool =>
-            match tool { .Weather { city, .. } => "sunny in $city" }
+        let picture = ai.Image.new(b"\x89PNG\r\n\x1a\n\xff\xfe\x00>?")?
+        let files: Vec<ai.Attachment> = [picture.clone()]
+        // xAI only takes PDFs that were uploaded before.
+        if provider != "xai" { files.push(ai.Pdf.new(b"%PDF-1.7\n\xff")?) }
+        chat.user_with("Umbrella in Αθήνα?\n☂", files)
+        let answer = chat.run_with<Tool>(model) { move tool =>
+            match tool { .Weather { city, .. } => ai.Output {
+                text: "sunny in $city",
+                // Chat Completions has no way to say this that the AI SDK shares.
+                files: if provider == "completions" { [] } else { [picture.clone()] },
+            } }
         }?
         chat.user("As a forecast?")
         let forecast = chat.ask<Forecast>(model)?

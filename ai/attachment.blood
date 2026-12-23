@@ -1,0 +1,61 @@
+/// Pictures and documents to show a model.
+namespace ai
+
+/// A picture or a PDF. Providers set their own size limits; Type O sends it as it is.
+@derive(Eq)
+pub struct Attachment {
+    priv kind: str
+    /// Base64, as every provider takes it.
+    priv data: str
+    /// What the model is told a document is called.
+    priv name: str = ""
+}
+
+/// Says what it is, not every byte of it.
+impl Show for Attachment {
+    fn show(x: Self, mut s: str) {
+        let padding: u64 = if x.data.ends_with("==") { 2 } else if x.data.ends_with("=") { 1 } else { 0 }
+        s.push("Attachment(${x.kind}, ${x.data.len() / 4 * 3 - padding} bytes)")
+    }
+}
+
+/// A PNG, JPEG, GIF or WebP picture.
+pub fn Image.new(bytes: [u8]) -> Attachment fails { Error } {
+    // The bytes say what it is. A file's name can be wrong, and providers refuse a picture that is
+    // called something else.
+    let kind = if starts_at(bytes, 0, b"\x89PNG\r\n\x1a\n") { "image/png" }
+        else if starts_at(bytes, 0, b"\xff\xd8\xff") { "image/jpeg" }
+        else if starts_at(bytes, 0, b"GIF8") { "image/gif" }
+        else if starts_at(bytes, 0, b"RIFF") && starts_at(bytes, 8, b"WEBP") { "image/webp" }
+        else { fail .Setup { why: "that isn't a PNG, JPEG, GIF or WebP picture" } }
+    Attachment { kind, data: std.enc.base64_str(bytes, .Standard) }
+}
+
+/// Reads a picture from a file.
+pub fn Image.file(path: str) -> Attachment needs { std.sys.Fs } fails { Error } {
+    let bytes = read_file(path)?
+    try { Image.new(bytes)? } catch { _ => fail .Setup { why: "$path isn't a PNG, JPEG, GIF or WebP picture" } }
+}
+
+pub fn Pdf.new(bytes: [u8]) -> Attachment fails { Error } {
+    if !starts_at(bytes, 0, b"%PDF-") { fail .Setup { why: "that isn't a PDF" } }
+    Attachment { kind: "application/pdf", data: std.enc.base64_str(bytes, .Standard), name: "document.pdf" }
+}
+
+/// Reads a PDF from a file. The model is told the file's name.
+pub fn Pdf.file(path: str) -> Attachment needs { std.sys.Fs } fails { Error } {
+    let bytes = read_file(path)?
+    let pdf = try { Pdf.new(bytes)? } catch { _ => fail .Setup { why: "$path isn't a PDF" } }
+    pdf.name = std.path.file_name(path) ?? "document.pdf"
+    pdf
+}
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    try { std.sys.Fs.read(path)? } catch { e => fail .Setup { why: "can't read $e" } }
+}
+
+priv fn starts_at(bytes: [u8], at: u64, mark: [u8]) -> bool {
+    if bytes.len() < at + mark.len() { return false }
+    for i in 0..mark.len() { if bytes[at + i] != mark[i] { return false } }
+    true
+}

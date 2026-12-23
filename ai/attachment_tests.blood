@@ -1,7 +1,7 @@
 namespace ai
 
 test "a picture is known by its bytes" {
-    assert "${Image.new(b"\x89PNG\r\n\x1a\n12345")?}" == "Image(image/png, 13 bytes)"
+    assert "${Image.new(b"\x89PNG\r\n\x1a\n12345")?}" == "Attachment(image/png, 13 bytes)"
     assert Image.new(b"\xff\xd8\xff\xe0")?.kind == "image/jpeg"
     assert Image.new(b"GIF89a")?.kind == "image/gif"
     assert Image.new(b"RIFF\x00\x00\x00\x00WEBPVP8 ")?.kind == "image/webp"
@@ -10,4 +10,11 @@ test "a picture is known by its bytes" {
             true } catch { ai.Error.Setup { .. } => false, _ => true }
         assert !made
     }
+}
+
+test "a PDF is known by its bytes too" {
+    assert "${Pdf.new(b"%PDF-1.7")?}" == "Attachment(application/pdf, 8 bytes)"
+    let made = try { let _ = Pdf.new(b"\x89PNG\r\n\x1a\n")?
+        true } catch { ai.Error.Setup { .. } => false, _ => true }
+    assert !made
 }
