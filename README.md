@@ -1,3 +1,5 @@
+<img src="assets/logo.png" alt="A blood bag labelled O negative" width="180">
+
 # Type O
 
 **The AI SDK, in [Blood](https://blood-lang.org).** Compatible with every type.
