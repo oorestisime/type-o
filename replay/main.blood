@@ -66,7 +66,7 @@ priv fn answer<F: ai.Format>(file: str, body: [u8], first: u64, step: u64) -> An
         ai.Error.Provider { kind, .. } => out.error = "provider: $kind",
         ai.Error.Garbled { why } => out.error = "garbled: $why",
         ai.Error.Interrupted => out.error = "interrupted",
-        ai.Error.Setup { .. } | ai.Error.Network { .. } | ai.Error.TooManySteps => out.error = "unexpected",
+        ai.Error.Setup { .. } | ai.Error.Network { .. } | ai.Error.WrongShape { .. } | ai.Error.TooManySteps => out.error = "unexpected",
     }
     out
 }
@@ -124,7 +124,19 @@ priv enum Tool {
     Weather { city: str, days: Option<u64> },
 }
 
-/// Prints the final answer, or the error.
+@derive(std.Json, ai.Schema)
+priv enum Sky { Sunny, Rainy }
+
+@derive(std.Json, ai.Schema)
+priv struct Forecast {
+    /// The city's name in English.
+    city: str
+    sky: Sky
+    warning: Option<str>
+    tips: Vec<str>
+}
+
+/// Prints the final answer, or the error. Then does the same for a typed one.
 priv fn call(provider: str, url: str) -> str needs { ai.Models } {
     let model = match provider {
         "anthropic" => ai.anthropic("claude-opus-5-6", "KEY"),
@@ -139,7 +151,10 @@ priv fn call(provider: str, url: str) -> str needs { ai.Models } {
         let answer = chat.run<Tool>(model) { move tool =>
             match tool { .Weather { city, .. } => "sunny in $city" }
         }?
-        std.json.encode(Part { kind: "answer", text: answer.text, stop: "${answer.stop}" })
+        chat.user("As a forecast?")
+        let forecast = chat.ask<Forecast>(model)?
+        let said = std.json.encode(Part { kind: "answer", text: answer.text, stop: "${answer.stop}" })
+        "$said\n${std.json.encode(forecast)}"
     } catch { e => "$e" }
 }
 

@@ -54,6 +54,10 @@ priv fn messages_body(model: Model, chat: Chat) -> str {
         for t in chat.tools { tools.push("{\"name\":${quoted(t.name)}${described(t)},\"input_schema\":${t.schema}}") }
         fields.push("\"tools\":${list(tools)}")
     }
+    if chat.answer_schema is .Some(schema) {
+        fields.push("\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":$schema}}")
+        if !chat.tools.is_empty() { fields.push("\"tool_choice\":{\"type\":\"none\"}") }
+    }
     "{${std.text.join(fields, ",")}}"
 }
 
@@ -95,6 +99,10 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
             tools.push("{\"type\":\"function\",\"name\":${quoted(t.name)}${described(t)},\"parameters\":${t.schema},\"strict\":false}")
         }
         fields.push("\"tools\":${list(tools)}")
+    }
+    if chat.answer_schema is .Some(schema) {
+        fields.push("\"text\":{\"format\":{\"type\":\"json_schema\",\"strict\":true,\"name\":\"response\",\"schema\":$schema}}")
+        if !chat.tools.is_empty() { fields.push("\"tool_choice\":\"none\"") }
     }
     "{${std.text.join(fields, ",")}}"
 }

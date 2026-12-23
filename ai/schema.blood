@@ -4,16 +4,17 @@ namespace ai
 
 /// The JSON Schema of a type, matching what `std.Json` decodes. Derive it on structs and on enums
 /// whose variants have no fields.
-@deriver(derive_schema, attr_owner: std.Json, uses: [schema_open, schema_push])
+@deriver(derive_schema, attr_owner: std.Json, uses: [schema_open, schema_push, schema_close])
 pub trait Schema {
     /// Appends the schema to `out`. `about` describes this use of the type; empty means the
-    /// type's own doc comment.
-    fn write_schema(mut out: str, about: str)
+    /// type's own doc comment. `strict` is the form every provider accepts for an answer: each field
+    /// is there, an optional one may be null, and number limits are only described.
+    fn write_schema(mut out: str, about: str, strict: bool)
 }
 
 /// The tools a model may call: an enum with one variant per tool. A variant's doc comment tells the
 /// model when to use it, and its fields are the tool's input.
-@deriver(derive_toolset, attr_owner: std.Json, uses: [Schema, schema_push, schema_tool])
+@deriver(derive_toolset, attr_owner: std.Json, uses: [Schema, schema_push, schema_close, schema_tool])
 pub trait Toolset {
     fn add_specs(mut specs: Vec<ToolSpec>)
 }
@@ -37,7 +38,14 @@ pub fn tools_of<T: Toolset>() -> Vec<ToolSpec> {
 /// `T`'s JSON Schema, as text.
 pub fn schema_of<T: Schema>() -> str {
     let out = ""
-    Schema.write_schema<T>(mut out, "")
+    Schema.write_schema<T>(mut out, "", false)
+    out
+}
+
+/// `T`'s JSON Schema in the strict form `Schema` describes.
+pub fn strict_schema_of<T: Schema>() -> str {
+    let out = ""
+    Schema.write_schema<T>(mut out, "", true)
     out
 }
 
@@ -61,6 +69,14 @@ pub fn schema_open(mut out: str, kind: str, about: str, fallback: str) {
 
 pub fn schema_push(mut out: str, text: str) { out.push(text) }
 
+/// Ends an object. `all` lists every field, and `needed` those that can't be left out.
+pub fn schema_close(mut out: str, strict: bool, all: str, needed: str) {
+    let required = if strict { all } else { needed }
+    out.push("}")
+    if !required.is_empty() { out.push(",\"required\":[$required]") }
+    out.push(",\"additionalProperties\":false}")
+}
+
 pub fn schema_tool(mut specs: Vec<ToolSpec>, name: str, about: str, schema: str) {
     specs.push(ToolSpec { name: name.clone(), about: about.clone(), schema: schema.clone() })
 }
@@ -70,37 +86,42 @@ priv fn write_plain(mut out: str, kind: str, about: str) {
     out.push("}")
 }
 
-priv fn write_int(mut out: str, about: str, min: str, max: str) {
+priv fn write_int(mut out: str, about: str, strict: bool, min: str, max: str) {
+    if strict { return write_plain(mut out, "integer", if about.is_empty() { "$min to $max" } else { "$about ($min to $max)" }) }
     schema_open(mut out, "integer", about, "")
     out.push(",\"minimum\":$min,\"maximum\":$max}")
 }
 
-impl Schema for str { fn write_schema(mut out: str, about: str) { write_plain(mut out, "string", about) } }
-impl Schema for bool { fn write_schema(mut out: str, about: str) { write_plain(mut out, "boolean", about) } }
-impl Schema for f64 { fn write_schema(mut out: str, about: str) { write_plain(mut out, "number", about) } }
-impl Schema for f32 { fn write_schema(mut out: str, about: str) { write_plain(mut out, "number", about) } }
-impl Schema for u8 { fn write_schema(mut out: str, about: str) { write_int(mut out, about, "0", "255") } }
-impl Schema for u16 { fn write_schema(mut out: str, about: str) { write_int(mut out, about, "0", "65535") } }
-impl Schema for u32 { fn write_schema(mut out: str, about: str) { write_int(mut out, about, "0", "4294967295") } }
+impl Schema for str { fn write_schema(mut out: str, about: str, _strict: bool) { write_plain(mut out, "string", about) } }
+impl Schema for bool { fn write_schema(mut out: str, about: str, _strict: bool) { write_plain(mut out, "boolean", about) } }
+impl Schema for f64 { fn write_schema(mut out: str, about: str, _strict: bool) { write_plain(mut out, "number", about) } }
+impl Schema for f32 { fn write_schema(mut out: str, about: str, _strict: bool) { write_plain(mut out, "number", about) } }
+impl Schema for u8 { fn write_schema(mut out: str, about: str, strict: bool) { write_int(mut out, about, strict, "0", "255") } }
+impl Schema for u16 { fn write_schema(mut out: str, about: str, strict: bool) { write_int(mut out, about, strict, "0", "65535") } }
+impl Schema for u32 { fn write_schema(mut out: str, about: str, strict: bool) { write_int(mut out, about, strict, "0", "4294967295") } }
 // Past 2^53 a number may not survive the trip through JSON, so the model isn't offered more.
-impl Schema for u64 { fn write_schema(mut out: str, about: str) { write_int(mut out, about, "0", "9007199254740991") } }
-impl Schema for i8 { fn write_schema(mut out: str, about: str) { write_int(mut out, about, "-128", "127") } }
-impl Schema for i16 { fn write_schema(mut out: str, about: str) { write_int(mut out, about, "-32768", "32767") } }
-impl Schema for i32 { fn write_schema(mut out: str, about: str) { write_int(mut out, about, "-2147483648", "2147483647") } }
-impl Schema for i64 { fn write_schema(mut out: str, about: str) { write_int(mut out, about, "-9007199254740991", "9007199254740991") } }
+impl Schema for u64 { fn write_schema(mut out: str, about: str, strict: bool) { write_int(mut out, about, strict, "0", "9007199254740991") } }
+impl Schema for i8 { fn write_schema(mut out: str, about: str, strict: bool) { write_int(mut out, about, strict, "-128", "127") } }
+impl Schema for i16 { fn write_schema(mut out: str, about: str, strict: bool) { write_int(mut out, about, strict, "-32768", "32767") } }
+impl Schema for i32 { fn write_schema(mut out: str, about: str, strict: bool) { write_int(mut out, about, strict, "-2147483648", "2147483647") } }
+impl Schema for i64 { fn write_schema(mut out: str, about: str, strict: bool) { write_int(mut out, about, strict, "-9007199254740991", "9007199254740991") } }
 
 impl<T: Schema> Schema for Vec<T> {
-    fn write_schema(mut out: str, about: str) {
+    fn write_schema(mut out: str, about: str, strict: bool) {
         schema_open(mut out, "array", about, "")
         out.push(",\"items\":")
-        Schema.write_schema<T>(mut out, "")
+        Schema.write_schema<T>(mut out, "", strict)
         out.push("}")
     }
 }
 
-/// An optional value is one the model may leave out.
+/// An optional value is one the model may leave out, or in a strict schema, one that may be null.
 impl<T: Schema> Schema for Option<T> {
-    fn write_schema(mut out: str, about: str) { Schema.write_schema<T>(mut out, about) }
+    fn write_schema(mut out: str, about: str, strict: bool) {
+        if strict { out.push("{\"anyOf\":[") }
+        Schema.write_schema<T>(mut out, about, strict)
+        if strict { out.push(",{\"type\":\"null\"}]}") }
+    }
 }
 
 @budget(max_steps: 4000000)
@@ -111,6 +132,7 @@ pub fn derive_schema(s: std.meta.Schema) -> std.meta.DerivePlan {
         let b = std.meta.builder(s)
         let out = std.meta.param(mut b, 0)
         let about = std.meta.param(mut b, 1)
+        let strict = std.meta.param(mut b, 2)
         let open = std.meta.declared_use(s, "ai.schema_open")?
         let doc = info.doc.trim().clone()
         let steps: Vec<std.meta.Expr> = []
@@ -121,7 +143,7 @@ pub fn derive_schema(s: std.meta.Schema) -> std.meta.DerivePlan {
                 steps.push(std.meta.fn_call(mut b, open, [
                     std.meta.inout_arg(out), std.meta.read_arg(kind), std.meta.read_arg(about), std.meta.read_arg(own),
                 ]))
-                write_fields(s, mut b, mut steps, s.trait_def, out, fields)?
+                write_fields(s, mut b, mut steps, s.trait_def, out, strict, fields)?
             },
             .Enum { variants, .. } => {
                 let kind = std.meta.str_lit(mut b, "string")
@@ -168,7 +190,9 @@ pub fn derive_toolset(s: std.meta.Schema) -> std.meta.DerivePlan {
             steps.push(.Let { name: slot.clone(), ty: text, value: std.meta.str_lit(mut b, "{\"type\":\"object\"") })
             let out = std.meta.local(mut b, slot)
             let writes: Vec<std.meta.Expr> = []
-            write_fields(s, mut b, mut writes, schema, out, v.fields)?
+            // Tools stay flexible: the model may leave optional input out.
+            let strict = std.meta.bool_lit(mut b, false)
+            write_fields(s, mut b, mut writes, schema, out, strict, v.fields)?
             for expr in writes { steps.push(.Do { expr }) }
             let name = std.meta.str_lit(mut b, json_name(v.attrs, v.name)?)
             let about = std.meta.str_lit(mut b, v.doc.trim())
@@ -187,28 +211,54 @@ pub fn derive_toolset(s: std.meta.Schema) -> std.meta.DerivePlan {
 /// The part of an object's schema after its description.
 priv fn write_fields(
     s: std.meta.Schema, mut b: std.meta.Builder, mut steps: Vec<std.meta.Expr>,
-    schema: std.meta.Def, out: std.meta.Expr, fields: Vec<std.meta.Field>,
+    schema: std.meta.Def, out: std.meta.Expr, strict: std.meta.Expr, fields: Vec<std.meta.Field>,
 ) fails { std.meta.Refused } {
-    let required: Vec<str> = []
+    let all: Vec<str> = []
+    let needed: Vec<str> = []
     let before = ",\"properties\":{"
     for f in fields {
         check_attrs(f.attrs, f.name)?
+        if reaches_itself(s, f.ty, mut Set.new<u64>()) { fail refuse(f.name, "a type that contains itself has no schema") }
         let name = std.json.encode(json_name(f.attrs, f.name)?)
         push_text(s, mut b, mut steps, out, "$before$name:")?
         let about = std.meta.str_lit(mut b, f.doc.trim().clone())
         steps.push(std.meta.trait_call_typed(mut b, schema, "write_schema", [f.ty], [
-            std.meta.inout_arg(out), std.meta.read_arg(about),
+            std.meta.inout_arg(out), std.meta.read_arg(about), std.meta.read_arg(strict),
         ]))
         before = ","
         let optional = std.meta.instance_item(s, f.ty, "std.Option") is .Some(_)
             || !(f.default is .Required)
             || std.meta.attr_bool(f.attrs, "default")?
             || std.meta.attr_bool(f.attrs, "omit_empty")?
-        if !optional { required.push(name) }
+        if !optional { needed.push(name.clone()) }
+        all.push(name)
     }
-    let start = if fields.is_empty() { before } else { "" }
-    let needs = if required.is_empty() { "" } else { ",\"required\":[${std.text.join(required, ",")}]" }
-    push_text(s, mut b, mut steps, out, "$start}$needs,\"additionalProperties\":false}")?
+    if fields.is_empty() { push_text(s, mut b, mut steps, out, before)? }
+    let close = std.meta.declared_use(s, "ai.schema_close")?
+    let all = std.meta.str_lit(mut b, std.text.join(all, ","))
+    let needed = std.meta.str_lit(mut b, std.text.join(needed, ","))
+    steps.push(std.meta.fn_call(mut b, close, [
+        std.meta.inout_arg(out), std.meta.read_arg(strict), std.meta.read_arg(all), std.meta.read_arg(needed),
+    ]))
+}
+
+/// Whether the type being derived is somewhere inside `ty`.
+priv fn reaches_itself(s: std.meta.Schema, ty: std.meta.Ty, mut seen: Set<u64>) -> bool {
+    match std.meta.ty_node(s, ty) {
+        .SelfType => true,
+        .Named { def, args } => {
+            if def.id == s.target.id { return true }
+            if !seen.insert(def.id) { return false }
+            let info = std.meta.def_info(s, def)
+            for inner in args { if reaches_itself(s, inner, mut seen) { return true } }
+            for inner in info.type_args { if reaches_itself(s, inner, mut seen) { return true } }
+            if info.shape is .Struct { fields, .. } {
+                for f in fields { if reaches_itself(s, f.ty, mut seen) { return true } }
+            }
+            false
+        },
+        _ => false,
+    }
 }
 
 priv fn push_text(

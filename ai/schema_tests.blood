@@ -53,3 +53,7 @@ test "a call with bad input, a missing field or an unknown name is refused" {
         assert refused
     }
 }
+
+test "a strict schema has every field, null for optional ones, and limits in words" {
+    assert strict_schema_of<Place>() == r#"{"type":"object","description":"Where to look.","properties":{"city":{"type":"string","description":"City name, in \"English\"."},"country":{"anyOf":[{"type":"string","description":"ISO country code"},{"type":"null"}]},"days":{"type":"integer","description":"0 to 255"},"units":{"type":"string","enum":["Metric","us"]},"tags":{"type":"array","items":{"type":"string"}}},"required":["city","country","days","units","tags"],"additionalProperties":false}"#
+}

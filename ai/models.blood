@@ -67,7 +67,7 @@ pub fn Error.is_temporary(error: Error) -> bool {
                 || kind == "server_error" || kind == "rate_limit_exceeded"
         },
         .Network { .. } | .Interrupted => true,
-        .Setup { .. } | .Garbled { .. } | .TooManySteps => false,
+        .Setup { .. } | .Garbled { .. } | .WrongShape { .. } | .TooManySteps => false,
     }
 }
 

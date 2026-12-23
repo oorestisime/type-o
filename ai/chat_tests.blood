@@ -125,3 +125,46 @@ test "a missing key fails at once, without a retry" {
         assert failed is .Some(.Setup { .. })
     }
 }
+
+test "ask returns your type" {
+    let script: Vec<Vec<Event>> = [
+        [.Text { text: r#"{"city":"Athens","country":null,"# }, .Text { text: r#""days":2,"units":"us","tags":["dry"]}"# }, done(.End)],
+        [.Text { text: r#"{"answer":["a","b"]}"# }, done(.End)],
+        [.Text { text: r#"{"answer":"Metric"}"# }, done(.End)],
+    ]
+    provide { Fake(move script) } {
+        let chat = Chat.new("")
+        chat.user("Where?")
+        assert chat.ask<Place>(model())? == Place { city: "Athens", country: .None, days: 2, units: .Imperial, tags: ["dry"] }
+        assert chat.answer_schema is .None
+        chat.user("Two letters?")
+        assert chat.ask<Vec<str>>(model())? == ["a", "b"]
+        chat.user("Which units?")
+        assert chat.ask<Units>(model())? == Units.Metric
+        assert chat.messages.len() == 6
+        assert chat.usage == Usage { input: 30, output: 15 }
+    }
+}
+
+test "an answer that doesn't fit is an error that says why, and leaves the conversation alone" {
+    for (text, stop) in [
+        (r#"{"city":"Ath"#, Stop.Length),
+        ("I can't help with that.", Stop.Refused),
+        // The provider can't enforce number limits.
+        (r#"{"city":"a","country":null,"days":256,"units":"us","tags":[]}"#, Stop.End),
+        ("", Stop.End),
+    ] {
+        let script: Vec<Vec<Event>> = [[.Text { text: text.clone() }, done(stop)]]
+        provide { Fake(move script) } {
+            let chat = Chat.new("")
+            chat.user("Where?")
+            let failed: Option<Error> = try { let _ = chat.ask<Place>(model())?
+                .None } catch { e => .Some(e) }
+            assert failed is .Some(.WrongShape { .. })
+            let .Some(.WrongShape { stop: said, text: kept, .. }) = failed else { fail Error.Interrupted }
+            assert said == stop && kept == text
+            assert chat.messages.len() == 1
+            assert chat.answer_schema is .None
+        }
+    }
+}

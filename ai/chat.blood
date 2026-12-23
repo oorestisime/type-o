@@ -10,6 +10,10 @@ pub struct Chat {
     pub max_tokens: Option<u64> = .None
     /// How many answers `run` may ask for before it gives up.
     pub max_steps: u64 = 20
+    /// The JSON Schema the answer has to follow. `ask` sets this for you.
+    pub answer_schema: Option<str> = .None
+    /// Tokens used by the whole conversation so far.
+    pub usage: Usage = Usage {}
 }
 
 @derive(Eq, Show)
@@ -56,8 +60,36 @@ pub fn Chat.send(mut chat: Chat, model: Model, emit: |Event|) -> Answer needs { 
         add_event(mut answer, mut open, move event)
     }?
     close_text(mut answer, mut open)
+    chat.usage.add(answer.usage)
     if !answer.parts.is_empty() { chat.messages.push(.Assistant { parts: answer.parts.clone() }) }
     answer
+}
+
+/// Asks for an answer as a value of your type, and adds it to the conversation. The model can't call
+/// tools here: use `run` first if it needs them. If it fails, the conversation is left as it was.
+pub fn Chat.ask<T: Schema + std.Json>(mut chat: Chat, model: Model) -> T needs { Models } fails { Error } {
+    let schema = strict_schema_of<T>()
+    // Providers only take an object, so anything else travels inside one.
+    let wrapped = !schema.starts_with("{\"type\":\"object\"")
+    if wrapped {
+        schema = "{\"type\":\"object\",\"properties\":{\"answer\":$schema},\"required\":[\"answer\"],\"additionalProperties\":false}"
+    }
+    let before = chat.messages.len()
+    chat.answer_schema = .Some(schema)
+    let sent: Result<Answer, Error> = try chat.send(model) { _ => {} }
+    chat.answer_schema = .None
+    let answer = match move sent { .Ok(answer) => answer, .Err(error) => fail error }
+    try {
+        if wrapped {
+            let inner = raw_json(std.json.Cursor.new(std.bytes.of_str(answer.text)).field("answer")?)?
+            std.json.decode<T>(inner)?
+        } else { std.json.decode<T>(answer.text)? }
+    } catch {
+        bad => {
+            chat.messages.truncate(before)
+            fail .WrongShape { stop: answer.stop, text: answer.text, why: "$bad" }
+        },
+    }
 }
 
 /// Asks for an answer and runs the tools the model calls until it is done. `handle` gets each call

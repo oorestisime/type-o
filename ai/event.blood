@@ -48,6 +48,9 @@ pub enum Error {
     Garbled { why: str },
     /// The stream ended before the answer did.
     Interrupted,
+    /// The model answered, but not with the type `ask` wanted: it refused, was cut short, or broke a
+    /// rule the provider doesn't enforce. `text` is what it said.
+    WrongShape { stop: Stop, text: str, why: str },
     /// The model was still calling tools after `Chat.max_steps` answers.
     TooManySteps,
 }

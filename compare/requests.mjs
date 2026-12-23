@@ -6,10 +6,11 @@ import { isDeepStrictEqual } from 'node:util'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
 import { createXai } from '@ai-sdk/xai'
-import { streamText, stepCountIs, tool } from 'ai'
+import { Output, streamText, stepCountIs, tool } from 'ai'
 import { z } from 'zod'
 
 const input = '{"city":"Athens"}'
+const forecast = '{"city":"Athens","sky":"Sunny","warning":null,"tips":["Bring ☂"]}'
 const anthropicTurns = [
   [
     { type: 'message_start', message: { id: 'm1', type: 'message', role: 'assistant', model: 'claude-opus-5-6', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } } },
@@ -36,6 +37,7 @@ const anthropicTurns = [
     { type: 'message_stop' },
   ],
 ]
+anthropicTurns.push(anthropicTurns[1].map(e => e.delta?.type === 'text_delta' ? { ...e, delta: { ...e.delta, text: forecast } } : e))
 const response = (id, status, more) => ({ id, object: 'response', created_at: 1, model: 'm', status, output: [], ...more })
 const usage = { input_tokens: 5, output_tokens: 9, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 3 }, total_tokens: 14 }
 const responsesTurns = [
@@ -62,6 +64,8 @@ const responsesTurns = [
     { type: 'response.completed', response: response('r2', 'completed', { usage }) },
   ],
 ]
+
+responsesTurns.push(JSON.parse(JSON.stringify(responsesTurns[1]), (key, value) => value === 'No ☀' ? forecast : value))
 
 const seen = []
 let turns, busy
@@ -93,16 +97,23 @@ const typeO = provider => new Promise(done => {
 })
 const theirs = model => async () => {
   const options = { store: false, include: ['reasoning.encrypted_content'] }
+  const tools = { Weather: tool({ description: 'Get the weather for a city.', inputSchema: z.object({ city: z.string(), days: z.number().int().min(0).optional() }), execute: async ({ city }) => `sunny in ${city}` }) }
   const result = streamText({
-    model, instructions: 'Be "brief".', prompt: 'Umbrella in Αθήνα?\n☂', stopWhen: stepCountIs(5), providerOptions: { openai: options, xai: { store: false } },
-    tools: { Weather: tool({ description: 'Get the weather for a city.', inputSchema: z.object({ city: z.string(), days: z.number().int().min(0).optional() }), execute: async ({ city }) => `sunny in ${city}` }) },
+    model, instructions: 'Be "brief".', prompt: 'Umbrella in Αθήνα?\n☂', stopWhen: stepCountIs(5), providerOptions: { openai: options, xai: { store: false } }, tools,
   })
-  return await result.text
+  const said = await result.text
+  const messages = (await result.steps).flatMap(step => step.response.messages)
+  const typed = streamText({
+    model, instructions: 'Be "brief".', providerOptions: { openai: options, xai: { store: false } }, tools, toolChoice: 'none',
+    messages: [{ role: 'user', content: 'Umbrella in Αθήνα?\n☂' }, ...messages, { role: 'user', content: 'As a forecast?' }],
+    output: Output.object({ schema: z.object({ city: z.string().describe("The city's name in English."), sky: z.enum(['Sunny', 'Rainy']), warning: z.string().nullable(), tips: z.array(z.string()) }) }),
+  })
+  return { said, forecast: await typed.output }
 }
 
 // The differences we know about and mean to have. Everything else must be equal.
 function settle({ path, body }) {
-  delete body.tool_choice // `auto` is the default.
+  if ((body.tool_choice?.type ?? body.tool_choice) === 'auto') delete body.tool_choice // The default.
   delete body.max_tokens // The AI SDK keeps a table of limits; Type O asks for 32,000.
   delete body.thinking // Added by the AI SDK when thinking is sent back.
   for (const t of body.tools) {
@@ -110,6 +121,15 @@ function settle({ path, body }) {
     delete t.eager_input_streaming // An optional Anthropic speed-up.
     const schema = t.input_schema ?? t.parameters
     delete schema.$schema
+  }
+  const answer = (body.output_config ?? body.text)?.format.schema
+  delete answer?.$schema
+  // Two ways to say "or null"; Type O's also works for enums and structs.
+  for (const field of Object.values(answer?.properties ?? {})) {
+    if (field.anyOf?.length === 2 && isDeepStrictEqual(field.anyOf[1], { type: 'null' })) {
+      Object.assign(field, field.anyOf[0], { type: [field.anyOf[0].type, 'null'] })
+      delete field.anyOf
+    }
   }
   for (const item of body.input ?? []) {
     if (item.role === 'developer') item.role = 'system' // The same thing to OpenAI.
@@ -130,8 +150,9 @@ for (const [provider, model, script] of [
   const a = await record(theirs(model))
   busy = true
   const b = await record(() => typeO(provider))
-  check(`${provider}: final answer, after one "overloaded" reply`, b.said.includes(JSON.stringify(a.said)), b.said)
-  for (const i of [0, 1]) {
+  check(`${provider}: final answer, after one "overloaded" reply`, b.said.includes(JSON.stringify(a.said.said)), b.said)
+  check(`${provider}: typed answer`, b.said.endsWith(JSON.stringify(a.said.forecast)), b.said)
+  for (const i of [0, 1, 2]) {
     const x = a.sent[i] && settle(a.sent[i]), y = b.sent[i] && settle(b.sent[i])
     check(`${provider}: request ${i + 1}`, x && isDeepStrictEqual(x, y), `\n  AI SDK ${JSON.stringify(x)}\n  Type O ${JSON.stringify(y)}`)
   }
