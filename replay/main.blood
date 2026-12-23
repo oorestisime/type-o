@@ -1,6 +1,7 @@
 /// Replays saved streams through `ai` and prints what came out, one JSON line per file.
 /// `replay DIR` feeds each stream in one piece. `replay --cut DIR` checks that cutting it anywhere
-/// changes nothing.
+/// changes nothing. `replay --call PROVIDER URL` holds a short conversation with a server that
+/// pretends to be that provider.
 namespace replay
 
 @derive(std.Json, Eq)
@@ -28,6 +29,7 @@ priv fn add(mut parts: Vec<Part>, move event: ai.Event) {
         .ToolCall { id, name, input } => {
             parts.push(Part { kind: "tool-call", id: id.clone(), name: name.clone(), input: input.clone() })
         },
+        .Sealed { block } => parts.push(Part { kind: "sealed", text: block.clone() }),
         .Skipped { kind } => parts.push(Part { kind: "skipped", name: kind.clone() }),
         .Done { stop, usage } => {
             let tokens = Tokens {
@@ -47,23 +49,24 @@ priv fn add_text(mut parts: Vec<Part>, kind: str, text: str) {
 }
 
 /// Reads the pieces in order. `step` is their size, after a first one of `first` bytes.
-priv fn answer(file: str, body: [u8], first: u64, step: u64) -> Answer {
+priv fn answer<F: ai.Format>(file: str, body: [u8], first: u64, step: u64) -> Answer {
     let out = Answer { file: file.clone() }
-    let stream = ai.AnthropicStream.new()
+    let reader = ai.Reader.new<F>()
     try {
         let at: u64 = 0
         let size = first
         while at < body.len() {
             let to = std.num.min(at + size, body.len())
-            stream.feed(body[at..to]) { move event => add(mut out.parts, move event) }?
+            reader.feed(body[at..to]) { move event => add(mut out.parts, move event) }?
             at = to
             size = step
         }
-        stream.end()?
+        reader.end()?
     } catch {
         ai.Error.Provider { kind, .. } => out.error = "provider: $kind",
         ai.Error.Garbled { why } => out.error = "garbled: $why",
         ai.Error.Interrupted => out.error = "interrupted",
+        ai.Error.Setup { .. } | ai.Error.Network { .. } | ai.Error.TooManySteps => out.error = "unexpected",
     }
     out
 }
@@ -77,22 +80,67 @@ priv fn body_of(text: str) -> std.bytes.Bytes {
 }
 
 /// How many ways of cutting the stream change the answer: every single cut, then even pieces.
-priv fn bad_cuts(file: str, body: [u8], whole: Answer) -> (u64, u64) {
+priv fn bad_cuts<F: ai.Format>(file: str, body: [u8], whole: Answer) -> (u64, u64) {
     let bad: u64 = 0
     let tried: u64 = 0
     for size in 1..=64 {
         tried += 1
-        if answer(file, body, size, size) != whole { bad += 1 }
+        if answer<F>(file, body, size, size) != whole { bad += 1 }
     }
     // Long streams repeat themselves, so past this size a sample of the cuts is enough.
     let stride = body.len() / 20_000 + 1
     let cut: u64 = 1
     while cut < body.len() {
         tried += 1
-        if answer(file, body, cut, body.len()) != whole { bad += 1 }
+        if answer<F>(file, body, cut, body.len()) != whole { bad += 1 }
         cut += stride
     }
     (bad, tried)
+}
+
+/// One line of output per stream in `dir`. Returns whether a cut changed an answer.
+priv fn replay<F: ai.Format>(dir: str, cutting: bool) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let failed = false
+    let names = std.sys.Fs.list(dir)?.map { entry => entry.name.clone() }
+    names.sort()
+    for name in names {
+        if !name.ends_with(".chunks.txt") { continue }
+        let body = body_of(std.sys.Fs.read_text("$dir/$name")?)
+        let whole = answer<F>(name, body.view_of(), body.len(), 1)
+        if cutting {
+            let (bad, tried) = bad_cuts<F>(name, body.view_of(), whole)
+            if bad > 0 { failed = true }
+            std.sys.Stdio.write_out("$bad of $tried cuts changed $name\n")?
+        } else {
+            std.sys.Stdio.write_out("${std.json.encode(whole)}\n")?
+        }
+    }
+    failed
+}
+
+@derive(std.Json, ai.Toolset)
+priv enum Tool {
+    /// Get the weather for a city.
+    Weather { city: str, days: Option<u64> },
+}
+
+/// Prints the final answer, or the error.
+priv fn call(provider: str, url: str) -> str needs { ai.Models } {
+    let model = match provider {
+        "anthropic" => ai.anthropic("claude-opus-5-6", "KEY"),
+        "openai" => ai.openai("gpt-5.4", "KEY"),
+        "xai" => ai.xai("grok-4.7", "KEY"),
+        _ => ai.opencode_go("kimi-k3", "KEY", "replay/1.0", "ses_1"),
+    }
+    model.base = url.clone()
+    let chat = ai.Chat.new("Be \"brief\".")
+    chat.user("Umbrella in Αθήνα?\n☂")
+    try {
+        let answer = chat.run<Tool>(model) { move tool =>
+            match tool { .Weather { city, .. } => "sunny in $city" }
+        }?
+        std.json.encode(Part { kind: "answer", text: answer.text, stop: "${answer.stop}" })
+    } catch { e => "$e" }
 }
 
 pub fn main() -> u8 {
@@ -100,21 +148,17 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let cutting = args.contains("--cut")
         let dir = args[args.len() - 1].clone()
-        let failed = false
+        if args.contains("--call") {
+            let said = provide { http.DnsLookup, http.TlsNone, ai.Live, ai.Retry } { call(args[args.len() - 2], dir) }
+            std.sys.Stdio.eprintln(said)
+            return 0
+        }
         try {
-            let names = std.sys.Fs.list(dir)?.map { entry => entry.name.clone() }
-            names.sort()
-            for name in names {
-                if !name.ends_with(".chunks.txt") { continue }
-                let body = body_of(std.sys.Fs.read_text("$dir/$name")?)
-                let whole = answer(name, body.view_of(), body.len(), 1)
-                if cutting {
-                    let (bad, tried) = bad_cuts(name, body.view_of(), whole)
-                    if bad > 0 { failed = true }
-                    std.sys.Stdio.write_out("$bad of $tried cuts changed $name\n")?
-                } else {
-                    std.sys.Stdio.write_out("${std.json.encode(whole)}\n")?
-                }
+            // The folder is named after the provider.
+            let failed = if dir.ends_with("anthropic") {
+                replay<ai.Anthropic>(dir, cutting)?
+            } else {
+                replay<ai.Responses>(dir, cutting)?
             }
             if failed { 1 } else { 0 }
         } catch {

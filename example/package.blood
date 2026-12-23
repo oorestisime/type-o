@@ -1,0 +1,9 @@
+/// A small assistant that can look up the weather.
+Package {
+    name: "example"
+    version: "0.0.1"
+    entry: "example.main"
+    deps: [
+        Dep { name: "ai", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

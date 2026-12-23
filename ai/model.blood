@@ -1,0 +1,59 @@
+/// Which model to call, and where it lives.
+namespace ai
+
+/// The format a provider speaks. Most providers share one.
+@derive(Copy, Eq, Show)
+pub enum Api {
+    /// Anthropic's Messages API.
+    Messages,
+    /// OpenAI's Responses API, which xAI and others also serve.
+    Responses,
+}
+
+pub struct Model {
+    pub api: Api
+    /// The provider's name for the model, such as `claude-opus-5-6`.
+    pub name: str
+    /// Where the API lives, up to and including `/v1`.
+    pub base: str
+    /// Never printed.
+    pub key: std.Redacted<str>
+    /// Extra headers sent with each request.
+    pub headers: Vec<(str, str)> = []
+}
+
+pub fn anthropic(name: str, key: str) -> Model {
+    Model.at(.Messages, "https://api.anthropic.com/v1", name, key)
+}
+
+pub fn openai(name: str, key: str) -> Model {
+    Model.at(.Responses, "https://api.openai.com/v1", name, key)
+}
+
+pub fn xai(name: str, key: str) -> Model {
+    Model.at(.Responses, "https://api.x.ai/v1", name, key)
+}
+
+/// Any model on OpenCode, paid from your balance. `session` names the conversation and must stay
+/// the same throughout it.
+pub fn opencode(name: str, key: str, session: str) -> Model {
+    let model = Model.at(.Responses, "https://opencode.ai/inference/openai/v1", name, key)
+    model.headers.push(("x-opencode-session", session.clone()))
+    model
+}
+
+/// A model on an OpenCode Go subscription. OpenCode means Go for coding agents, and asks each one to
+/// name itself: `app` is your agent's name and version, such as `my-agent/1.0`. `session` names the
+/// conversation and must stay the same throughout it.
+pub fn opencode_go(name: str, key: str, app: str, session: str) -> Model {
+    let model = Model.at(.Responses, "https://opencode.ai/inference/go/openai/v1", name, key)
+    model.headers.push(("User-Agent", app.clone()))
+    model.headers.push(("x-opencode-session", session.clone()))
+    model
+}
+
+/// A model on any other server that speaks one of the formats. Plain `http://` works only for this
+/// computer.
+pub fn Model.at(api: Api, base: str, name: str, key: str) -> Model {
+    Model { api, base: base.clone(), name: name.clone(), key: std.Redacted.new(key.clone()) }
+}

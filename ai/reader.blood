@@ -1,0 +1,49 @@
+/// Turns a provider's event stream into `Event`s. No network here: bytes in, events out.
+namespace ai
+
+/// One provider format: what each server-sent event means.
+pub trait Format {
+    fn start() -> Self
+    /// Reads the JSON of one event.
+    fn read(mut f: Self, event: std.json.Cursor, emit: |move Event|) fails { std.json.Bad, Error }
+    /// Whether the answer is complete.
+    fn finished(f: Self) -> bool
+}
+
+/// One answer being read. Pass it the bytes as they arrive, cut anywhere, then call `end`.
+pub struct Reader<F: Format> { priv sse: http.SseParser, priv format: F }
+
+pub fn Reader.new<F: Format>() -> Reader<F> {
+    Reader<F> { sse: http.SseParser.new(), format: Format.start<F>() }
+}
+
+pub fn Reader.feed<F: Format>(mut r: Reader<F>, bytes: [u8], emit: |move Event|) fails { Error } {
+    let at: u64 = 0
+    loop {
+        let next = try { r.sse.step(bytes, mut at)? } catch { _ => fail .Garbled { why: "not an event stream" } }
+        let .Some(event) = next else { return }
+        // Some gateways end every format this way.
+        if event.data == "[DONE]" { continue }
+        try { Format.read<F>(mut r.format, std.json.Cursor.new(std.bytes.of_str(event.data)), emit)? } catch {
+            std.json.Bad { at, .. } => fail .Garbled { why: "unexpected JSON at byte $at of an event" },
+            e => fail e,
+        }
+    }
+}
+
+/// Call when the connection closes. Fails if the answer was cut off.
+pub fn Reader.end<F: Format>(r: Reader<F>) fails { Error } {
+    if !Format.finished<F>(r.format) { fail .Interrupted }
+}
+
+priv fn send_text(text: str, emit: |move Event|) {
+    if !text.is_empty() { emit(.Text { text: text.clone() }) }
+}
+
+priv fn send_reasoning(text: str, emit: |move Event|) {
+    if !text.is_empty() { emit(.Reasoning { text: text.clone() }) }
+}
+
+priv fn raw_json(value: std.json.Cursor) -> str fails { std.json.Bad } {
+    std.text.from_utf8_slice(value.raw()?) ?? ""
+}

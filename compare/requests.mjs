@@ -1,0 +1,147 @@
+// Holds the same conversation through the AI SDK and Type O with a local server that plays the
+// provider, then compares what each one sent. Usage: node requests.mjs. Needs ../replay-bin.
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import { isDeepStrictEqual } from 'node:util'
+import { createAnthropic } from '@ai-sdk/anthropic'
+import { createOpenAI } from '@ai-sdk/openai'
+import { createXai } from '@ai-sdk/xai'
+import { streamText, stepCountIs, tool } from 'ai'
+import { z } from 'zod'
+
+const input = '{"city":"Athens"}'
+const anthropicTurns = [
+  [
+    { type: 'message_start', message: { id: 'm1', type: 'message', role: 'assistant', model: 'claude-opus-5-6', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Is it "wet"?' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'c2ln' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'Let me ' } },
+    { type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'look.' } },
+    { type: 'content_block_stop', index: 1 },
+    { type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'c1', name: 'Weather', input: {} } },
+    { type: 'content_block_delta', index: 2, delta: { type: 'input_json_delta', partial_json: input } },
+    { type: 'content_block_stop', index: 2 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 9 } },
+    { type: 'message_stop' },
+  ],
+  [
+    { type: 'message_start', message: { id: 'm2', type: 'message', role: 'assistant', model: 'claude-opus-5-6', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 5, output_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'No ☀' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } },
+    { type: 'message_stop' },
+  ],
+]
+const response = (id, status, more) => ({ id, object: 'response', created_at: 1, model: 'm', status, output: [], ...more })
+const usage = { input_tokens: 5, output_tokens: 9, input_tokens_details: { cached_tokens: 0 }, output_tokens_details: { reasoning_tokens: 3 }, total_tokens: 14 }
+const responsesTurns = [
+  [
+    { type: 'response.created', response: response('r1', 'in_progress') },
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'reasoning', id: 'rs_1', summary: [], status: 'in_progress' } },
+    { type: 'response.reasoning_summary_part.added', item_id: 'rs_1', output_index: 0, summary_index: 0, part: { type: 'summary_text', text: '' } },
+    { type: 'response.reasoning_summary_text.delta', item_id: 'rs_1', output_index: 0, summary_index: 0, delta: 'Is it "wet"?' },
+    { type: 'response.reasoning_summary_part.done', item_id: 'rs_1', output_index: 0, summary_index: 0, part: { type: 'summary_text', text: 'Is it "wet"?' } },
+    { type: 'response.output_item.done', output_index: 0, item: { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'Is it "wet"?' }], encrypted_content: 'ZW5j', status: 'completed' } },
+    { type: 'response.output_item.added', output_index: 1, item: { type: 'message', id: 'msg_1', role: 'assistant', status: 'in_progress', content: [] } },
+    { type: 'response.output_text.delta', item_id: 'msg_1', output_index: 1, content_index: 0, delta: 'Let me look.' },
+    { type: 'response.output_item.done', output_index: 1, item: { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Let me look.', annotations: [] }] } },
+    { type: 'response.output_item.added', output_index: 2, item: { type: 'function_call', id: 'fc_1', call_id: 'c1', name: 'Weather', arguments: '', status: 'in_progress' } },
+    { type: 'response.function_call_arguments.delta', item_id: 'fc_1', output_index: 2, delta: input },
+    { type: 'response.output_item.done', output_index: 2, item: { type: 'function_call', id: 'fc_1', call_id: 'c1', name: 'Weather', arguments: input, status: 'completed' } },
+    { type: 'response.completed', response: response('r1', 'completed', { usage }) },
+  ],
+  [
+    { type: 'response.created', response: response('r2', 'in_progress') },
+    { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_2', role: 'assistant', status: 'in_progress', content: [] } },
+    { type: 'response.output_text.delta', item_id: 'msg_2', output_index: 0, content_index: 0, delta: 'No ☀' },
+    { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'msg_2', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'No ☀', annotations: [] }] } },
+    { type: 'response.completed', response: response('r2', 'completed', { usage }) },
+  ],
+]
+
+const seen = []
+let turns, busy
+const server = createServer(async (req, res) => {
+  let body = ''
+  for await (const chunk of req) body += chunk
+  if (busy) {
+    busy = false
+    res.writeHead(529, { 'content-type': 'application/json', 'retry-after': '0' })
+    return res.end('{"error":{"type":"overloaded_error","message":"Overloaded"}}')
+  }
+  const agents = req.rawHeaders.filter((_, i) => req.rawHeaders[i - 1]?.toLowerCase() === 'user-agent' && i % 2)
+  seen.push({ path: req.url, headers: req.headers, agents, body: JSON.parse(body) })
+  res.writeHead(200, { 'content-type': 'text/event-stream' })
+  const bytes = Buffer.from(turns[seen.length - 1].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''))
+  // In awkward pieces, splitting even single characters.
+  for (let i = 0; i < bytes.length; i += 37) { res.write(bytes.subarray(i, i + 37)); await new Promise(r => setImmediate(r)) }
+  res.end()
+})
+await new Promise(r => server.listen(0, '127.0.0.1', r))
+const url = `http://127.0.0.1:${server.address().port}/v1`
+
+const record = async run => { seen.length = 0; const said = await run(); return { said, sent: seen.map(s => structuredClone(s)) } }
+const typeO = provider => new Promise(done => {
+  const child = spawn(new URL('../replay-bin', import.meta.url).pathname, ['--call', provider, url])
+  let out = ''
+  child.stderr.on('data', d => (out += d))
+  child.on('close', () => done(out.trim()))
+})
+const theirs = model => async () => {
+  const options = { store: false, include: ['reasoning.encrypted_content'] }
+  const result = streamText({
+    model, instructions: 'Be "brief".', prompt: 'Umbrella in Αθήνα?\n☂', stopWhen: stepCountIs(5), providerOptions: { openai: options, xai: { store: false } },
+    tools: { Weather: tool({ description: 'Get the weather for a city.', inputSchema: z.object({ city: z.string(), days: z.number().int().min(0).optional() }), execute: async ({ city }) => `sunny in ${city}` }) },
+  })
+  return await result.text
+}
+
+// The differences we know about and mean to have. Everything else must be equal.
+function settle({ path, body }) {
+  delete body.tool_choice // `auto` is the default.
+  delete body.max_tokens // The AI SDK keeps a table of limits; Type O asks for 32,000.
+  delete body.thinking // Added by the AI SDK when thinking is sent back.
+  for (const t of body.tools) {
+    delete t.strict // Type O always sends `false`. The AI SDK leaves it out for xAI.
+    delete t.eager_input_streaming // An optional Anthropic speed-up.
+    const schema = t.input_schema ?? t.parameters
+    delete schema.$schema
+  }
+  for (const item of body.input ?? []) {
+    if (item.role === 'developer') item.role = 'system' // The same thing to OpenAI.
+    if (item.type === 'reasoning' || item.type === 'function_call') delete item.status
+    if (item.type === 'function_call') delete item.id // Optional.
+  }
+  return { path, body }
+}
+
+let failed = false
+const check = (name, ok, detail = '') => { console.log(ok ? 'same     ' : 'DIFFERENT', name, ok ? '' : detail); failed ||= !ok }
+for (const [provider, model, script] of [
+  ['anthropic', createAnthropic({ apiKey: 'KEY', baseURL: url })('claude-opus-5-6'), anthropicTurns],
+  ['openai', createOpenAI({ apiKey: 'KEY', baseURL: url }).responses('gpt-5.4'), responsesTurns],
+  ['xai', createXai({ apiKey: 'KEY', baseURL: url }).responses('grok-4.7'), responsesTurns],
+]) {
+  turns = script
+  const a = await record(theirs(model))
+  busy = true
+  const b = await record(() => typeO(provider))
+  check(`${provider}: final answer, after one "overloaded" reply`, b.said.includes(JSON.stringify(a.said)), b.said)
+  for (const i of [0, 1]) {
+    const x = a.sent[i] && settle(a.sent[i]), y = b.sent[i] && settle(b.sent[i])
+    check(`${provider}: request ${i + 1}`, x && isDeepStrictEqual(x, y), `\n  AI SDK ${JSON.stringify(x)}\n  Type O ${JSON.stringify(y)}`)
+  }
+  const auth = s => [s?.headers.authorization, s?.headers['x-api-key'], s?.headers['anthropic-version'], s?.headers['content-type']]
+  check(`${provider}: key and version headers`, isDeepStrictEqual(auth(a.sent[0]), auth(b.sent[0])), JSON.stringify([auth(a.sent[0]), auth(b.sent[0])]))
+}
+turns = responsesTurns
+const go = await record(() => typeO('opencode-go'))
+const { headers: h = {}, agents = [] } = go.sent[1] ?? {}
+check('opencode-go: names the app and keeps the session', agents.includes('replay/1.0') && h['x-opencode-session'] === 'ses_1', JSON.stringify(h) + go.said)
+if (agents.length > 1) console.log(`known issue: Blood adds its own user agent (${agents.join(', ')}). Fixed after 0.0.19.`)
+server.close()
+process.exitCode = failed ? 1 : 0

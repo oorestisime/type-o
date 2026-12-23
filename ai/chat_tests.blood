@@ -1,0 +1,127 @@
+namespace ai
+
+/// What the assistant can do.
+@derive(std.Json, Toolset)
+priv enum Tool {
+    /// Get the weather for a city.
+    Weather { city: str },
+}
+
+priv fn done(stop: Stop) -> Event { .Done { stop, usage: Usage { input: 10, output: 5 } } }
+
+priv fn model() -> Model { anthropic("claude-opus-5-6", "key") }
+
+test "run calls the tools and hands their results back" {
+    let script: Vec<Vec<Event>> = [
+        [.Text { text: "Let me " }, .Text { text: "look." }, .ToolCall { id: "1", name: "Weather", input: r#"{"city":"Athens"}"# }, done(.ToolCalls)],
+        [.Text { text: "Sunny!" }, done(.End)],
+    ]
+    provide { Fake(move script) } {
+        let chat = Chat.new("Be brief.")
+        chat.user("Umbrella?")
+        let asked: Vec<str> = []
+        let answer = chat.run<Tool>(model()) { move tool =>
+            match tool { .Weather { city } => asked.push(city.clone()) }
+            "sunny"
+        }?
+        assert answer.text == "Sunny!"
+        assert answer.usage == Usage { input: 20, output: 10 }
+        assert asked == ["Athens"]
+        assert chat.messages[1] == Message.Assistant {
+            parts: [.Text { text: "Let me look." }, .ToolCall { id: "1", name: "Weather", input: r#"{"city":"Athens"}"# }],
+        }
+        assert chat.messages[2] == Message.Tools { results: [ToolResult { id: "1", output: "sunny" }] }
+        assert chat.messages.len() == 4
+    }
+}
+
+test "a call the model got wrong goes back to it, not to your code" {
+    let script: Vec<Vec<Event>> = [
+        [.ToolCall { id: "1", name: "Weather", input: "{}" }, done(.ToolCalls)],
+        [.Text { text: "Sorry." }, done(.End)],
+    ]
+    provide { Fake(move script) } {
+        let chat = Chat.new("")
+        chat.user("Umbrella?")
+        let calls: u64 = 0
+        let _ = chat.run<Tool>(model()) { move _ => calls += 1
+            "" }?
+        assert calls == 0
+        let .Tools { results } = chat.messages[2] else { fail Error.Interrupted }
+        assert results[0].failed
+    }
+}
+
+test "run gives up on a model that never stops calling tools" {
+    let turn: Vec<Event> = [.ToolCall { id: "1", name: "Weather", input: r#"{"city":"a"}"# }, done(.ToolCalls)]
+    let script: Vec<Vec<Event>> = [turn.clone(), turn.clone(), turn.clone()]
+    provide { Fake(move script) } {
+        let chat = Chat { max_steps: 3 }
+        chat.user("go")
+        let error: Option<Error> = try { let _ = chat.run<Tool>(model()) { move _ => "" }?
+            .None } catch { e => .Some(e) }
+        assert error == .Some(Error.TooManySteps)
+    }
+}
+
+/// Fails `times` times, after sending `first`.
+priv layer Flaky(move first: Vec<Event>, move error: Error): Models needs { std.sys.Clock } {
+    fn answer(_model: Model, _chat: Chat, emit: |move Event|) fails { Error } {
+        for event in first { emit(event.clone()) }
+        // Works once enough time has passed.
+        if std.sys.Clock.now() < 5_000_000_000 { fail error.clone() }
+        emit(.Text { text: "ok" })
+    }
+}
+
+priv fn refusal(status: u16, wait_ms: Option<u64>) -> Error {
+    .Provider { status: .Some(status), kind: "error", message: "", wait_ms }
+}
+
+test "retries wait 2 then 4 seconds, but never after part of an answer" {
+    // What arrives before the failure, the failure, then whether it recovers and after how long.
+    let cases: Vec<(Vec<Event>, Error, bool, u64)> = [
+        ([], refusal(529, .None), true, 6_000),
+        ([], Error.Network { why: "" }, true, 6_000),
+        ([], refusal(429, .Some(7_000)), true, 7_000),
+        ([], refusal(429, .Some(3_600_000)), false, 0),
+        ([], refusal(401, .None), false, 0),
+        ([.Text { text: "half" }], refusal(529, .None), false, 0),
+    ]
+    for (first, error, recovers, waited) in cases {
+        provide { std.sys.Clock.Test } {
+            provide { Flaky(first.clone(), error.clone()), Retry } {
+                let chat = Chat.new("")
+                chat.user("hi")
+                let failed: Option<Error> = try { let _ = chat.send(model()) { _ => {} }?
+                    .None } catch { e => .Some(e) }
+                assert failed == (if recovers { .None } else { .Some(error.clone()) })
+                assert chat.messages.len() == (if recovers { 2 } else { 1 })
+                assert std.sys.Clock.now() / 1_000_000 == waited
+            }
+        }
+    }
+}
+
+test "an API key is never printed" {
+    assert !"${anthropic("m", "sk-secret").key}".contains("sk-secret")
+}
+
+test "errors from each provider read the same" {
+    let openai_style = http_error(429, r#"{"error":{"message":"Slow down","type":"requests","code":"rate_limit_exceeded"}}"#, .Some("3"))
+    assert openai_style == Error.Provider { status: .Some(429), kind: "rate_limit_exceeded", message: "Slow down", wait_ms: .Some(3_000) }
+    let xai_style = http_error(400, r#"{"code":"invalid-argument","error":"Bad key"}"#, .None)
+    assert xai_style == Error.Provider { status: .Some(400), kind: "invalid-argument", message: "Bad key", wait_ms: .None }
+    let page = http_error(502, "<html>", .Some("Wed, 21 Oct"))
+    assert page == Error.Provider { status: .Some(502), kind: "http", message: "<html>", wait_ms: .None }
+}
+
+test "a missing key fails at once, without a retry" {
+    provide { std.sys.Host, http.LiteralLookup, http.TlsNone, Live, Retry } {
+        let chat = Chat.new("")
+        chat.user("hi")
+        let failed: Option<Error> = try { let _ = chat.send(openai("m", "")) { _ => {} }?
+            .None } catch { e => .Some(e) }
+        assert failed is .Some(.Setup { .. })
+    }
+}

@@ -5,57 +5,111 @@
 Type O is the universal donor: the blood type that works with everyone. This is a library for calling
 AI models from Blood, with one interface over different providers.
 
-> **Status: just started.** It can read Anthropic's event stream. It can't send a request yet, so
-> it isn't usable.
+> **Status: early.** It talks to a local server that plays each provider, and real providers answer it
+> with a proper "wrong key" error. It hasn't yet had a real conversation with a paid key.
+>
+> **Blood's encryption (TLS) is pre-alpha and unaudited**, by its own description, and your API key
+> travels over it. Use a key with a low spending limit.
 
-## The plan
+## Use it
+
+Describe your tools as an enum. The doc comments tell the model when to use each one, and the compiler
+makes sure you handle them all.
 
 ```blood
-@derive(ai.Tool)
-@ai.describe("Get the weather for a city")
-struct GetWeather { city: str }
+@derive(std.Json, ai.Toolset)
+enum Tool {
+    /// Get today's weather for a city.
+    Weather { city: str },
+}
 
-let reply = ai.stream(.{
-    model: "anthropic/claude-opus-5-6",
-    prompt: "Do I need an umbrella in Athens?",
-    tools: [GetWeather],
-}) { text => print(text) }?
+pub fn main() fails { ai.Error, std.sys.IoError } {
+    provide { ai.Host } {
+        let model = ai.anthropic("claude-opus-5-6", std.sys.Env.var("ANTHROPIC_API_KEY") ?? "")
+        let chat = ai.Chat.new("Answer in one sentence.")
+        chat.user("Do I need an umbrella in Athens?")
+        let answer = chat.run<Tool>(model) { move tool =>
+            match tool { .Weather { city } => "$city: sunny, 31 degrees" }
+        }?
+        std.sys.Stdio.write_out("${answer.text}\n")?
+    }
+}
 ```
 
-This is a sketch, and the real API may look different.
+`run` calls the tools until the model is done. To show an answer as it's written, use `send`:
 
-- **Text**, all at once or streamed as it arrives
-- **Tools as plain structs**: the compiler writes the schema the model sees
-- **Typed answers**: get a struct back instead of loose JSON
-- **A fake model for tests**: no key, no network, no cost
-- **OpenAI and Anthropic first**
+```blood
+let answer = chat.send(model) { event =>
+    if event is .Text { text } { std.sys.Stdio.eprint(text) }
+}?
+```
 
-There won't be an agent framework or UI components.
+There's a complete program in [`example`](example/main.blood).
+
+### Providers
+
+| | |
+|---|---|
+| `ai.anthropic(name, key)` | Claude |
+| `ai.openai(name, key)` | GPT |
+| `ai.xai(name, key)` | Grok |
+| `ai.opencode(name, key, session)` | Any model on OpenCode, paid from your balance |
+| `ai.opencode_go(name, key, app, session)` | An OpenCode Go subscription |
+| `ai.Model.at(api, base, name, key)` | Anything else that speaks Anthropic's Messages or OpenAI's Responses format, including on your own computer |
+
+OpenCode [means Go for coding agents](https://opencode.ai/docs/console/go/#where-can-i-use-it) and asks
+each one to send its own name, so `app` is required. Wait for the Blood release after 0.0.19 before using
+it: 0.0.19 also sends the name `blood`.
+
+### Tests
+
+Your code only `needs { ai.Models }`, so a test can script the model. No key, no network, no cost:
+
+```blood
+test "it says no" {
+    provide { ai.Fake([[.Text { text: "No." }, .Done { stop: .End, usage: ai.Usage {} }]]) } {
+        let chat = ai.Chat.new("")
+        chat.user("Umbrella?")
+        assert chat.send(ai.anthropic("any", "key")) { _ => {} }?.text == "No."
+    }
+}
+```
+
+## Not there yet
+
+Typed answers, images and files, a thinking-effort setting, Anthropic's prompt caching, tools that run on
+the provider's side, and OpenAI's older Chat Completions format, which many smaller providers use. An agent
+framework and UI components aren't planned.
 
 ## How it's tested
 
-Vercel's [AI SDK](https://github.com/vercel/ai) is the answer key. Its repository includes saved
-provider streams. We replay the same streams through the AI SDK and through Type O, then compare the
-text, reasoning, tool calls, token counts and stop reasons.
+Vercel's [AI SDK](https://github.com/vercel/ai) is the answer key.
+
+**Reading.** Its repository includes saved provider streams. We replay them through the AI SDK and through
+Type O, then compare the text, reasoning, tool calls, token counts, stop reasons and signatures.
 
 | Provider | Same answer | Different | Not supported yet |
 |---|---|---|---|
 | Anthropic | 13 | 0 | 20 |
-| OpenAI | | | not started |
+| OpenAI | 12 | 0 | 23 |
+| xAI | 3 | 0 | 4 |
 
-"Not supported yet" is mostly tools that run on Anthropic's side, such as web search and code
-execution. Type O reports those as `Skipped` instead of dropping them silently.
+"Not supported yet" is mostly tools that run on the provider's side, such as web search. Type O reports
+those as `Skipped` instead of dropping them silently.
 
-Networks cut streams anywhere, so each one is also replayed in pieces: 261,147 different cuts, and
-none changed an answer.
+Networks cut streams anywhere, so each one is also replayed in pieces: 767,693 different cuts, and none
+changed an answer.
 
-To run it yourself, with Blood 0.0.19 and Node:
+**Sending.** The AI SDK and Type O hold the same tool-using conversation with a local server, and we compare
+the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
+
+To run it all yourself, with Blood 0.0.19 and Node:
 
 ```sh
 blood test
 blood build replay.main -o replay-bin
-(cd compare && npm ci && node compare.mjs)
-./replay-bin --cut fixtures/anthropic
+(cd compare && npm ci && node compare.mjs && node requests.mjs)
+for p in anthropic openai xai; do ./replay-bin --cut fixtures/$p; done
 ```
 
 ## License

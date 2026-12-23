@@ -1,0 +1,126 @@
+/// Reaching the models. Your code `needs { ai.Models }`; `main` provides the real thing and tests
+/// provide a fake.
+namespace ai
+
+pub service Models {
+    /// Sends the conversation and passes on the answer as it arrives.
+    fn answer(model: Model, chat: Chat, emit: |move Event|) fails { Error }
+}
+
+/// Calls the provider over the network.
+pub layer Live: Models needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
+    fn answer(model: Model, chat: Chat, emit: |move Event|) fails { Error } {
+        match model.api {
+            .Messages => call<Anthropic>(model, "messages", chat, emit)?,
+            .Responses => call<Responses>(model, "responses", chat, emit)?,
+        }
+    }
+}
+
+/// Everything `main` needs to call models: the network, encryption, `Live` and `Retry`.
+pub bundle Host = { std.sys.Host, http.DnsLookup, http.tls.Live, Live, Retry }
+
+/// Answers from a script, for tests. The first list is the first answer in a conversation, and so on.
+pub layer Fake(move answers: Vec<Vec<Event>>): Models {
+    fn answer(_model: Model, chat: Chat, emit: |move Event|) fails { Error } {
+        let turn: u64 = 0
+        for message in chat.messages { if message is .Assistant { .. } { turn += 1 } }
+        if turn >= answers.len() { fail .Network { why: "the fake has no answer number ${turn + 1}" } }
+        for event in answers[turn] { emit(event.clone()) }
+    }
+}
+
+/// Tries again, up to twice, when a provider is busy or unreachable. Never after part of an answer
+/// has arrived.
+pub layer Retry: Models needs { Models, std.sys.Clock } {
+    fn answer(model: Model, chat: Chat, emit: |move Event|) fails { Error } {
+        let wait: u64 = 2_000
+        let tries: u64 = 1
+        loop {
+            let started = false
+            let failed: Option<Error> = try {
+                Models.answer(model, chat) { move event =>
+                    started = true
+                    emit(move event)
+                }?
+                .None
+            } catch { e => .Some(e) }
+            let .Some(error) = failed else { return }
+            if started || tries == 3 || !error.is_temporary() { fail error }
+            if error is .Provider { wait_ms: .Some(asked), .. } {
+                // Longer than this and the caller should decide.
+                if asked > 60_000 { fail error }
+                std.sys.Clock.sleep(std.time.millis(asked.to_i64()))
+            } else { std.sys.Clock.sleep(std.time.millis(wait.to_i64())) }
+            wait *= 2
+            tries += 1
+        }
+    }
+}
+
+/// Whether the same request could work later.
+pub fn Error.is_temporary(error: Error) -> bool {
+    match error {
+        .Provider { status: .Some(status), .. } => status == 408 || status == 409 || status == 429 || status >= 500,
+        .Provider { status: .None, kind, .. } => {
+            kind == "overloaded_error" || kind == "api_error" || kind == "rate_limit_error"
+                || kind == "server_error" || kind == "rate_limit_exceeded"
+        },
+        .Network { .. } | .Interrupted => true,
+        .Setup { .. } | .Garbled { .. } | .TooManySteps => false,
+    }
+}
+
+priv fn call<F: Format>(model: Model, path: str, chat: Chat, emit: |move Event|)
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup }
+    fails { Error } {
+    let local = model.base.starts_with("http://localhost") || model.base.starts_with("http://127.0.0.1")
+    let config = http.StreamConfig { allow_http: local, allow_private_ips: local }
+    if model.key.expose().is_empty() { fail .Setup { why: "there is no API key for ${model.name}" } }
+    let req = try { request(model, path, chat)? } catch {
+        _ => fail .Setup { why: "the API key or a header has a character that isn't allowed" },
+    }
+    let stream = try { http.HttpStream.open(req, config)? } catch { _ => fail .Network { why: "can't reach ${model.base}" } }
+    defer http.HttpStream.close(move stream)
+    if !stream.is_ok() {
+        let status = stream.status()
+        let wait_ms = stream.header("retry-after")
+        let body = try { stream.read_all_text()? } catch { _ => "" }
+        fail http_error(status, body, wait_ms)
+    }
+    let reader = Reader.new<F>()
+    loop {
+        let chunk = try { stream.next_chunk()? } catch { _ => fail .Network { why: "the connection broke" } }
+        let .Some(bytes) = chunk else { return reader.end()? }
+        reader.feed(bytes, emit)?
+    }
+}
+
+priv fn request(model: Model, path: str, chat: Chat) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = http.ClientRequest.post("${model.base}/$path")
+        .with_json_body(request_body(model, chat))
+        .with_timeout(http.ClientTimeout.streaming())
+        .with_header("Accept", "text/event-stream")?
+        .with_header("User-Agent", "type-o/0.0.1")?
+    req = match model.api {
+        .Messages => req.with_header("x-api-key", model.key.expose())?.with_header("anthropic-version", "2023-06-01")?,
+        .Responses => req.with_bearer(model.key.expose())?,
+    }
+    for (name, value) in model.headers { req = req.with_header(name, value)? }
+    req
+}
+
+/// Most providers wrap an error as `{"error": {"type": .., "message": ..}}`, and xAI as
+/// `{"code": .., "error": "message"}`. Anything else is shown as it came.
+priv fn http_error(status: u16, body: str, retry_after: Option<str>) -> Error {
+    let wait_ms: Option<u64> = try { .Some(std.num.min(std.num.parse_u64(retry_after ?? "")?, 86_400) * 1_000) } catch { _ => .None }
+    try {
+        let reply = std.json.Cursor.new(std.bytes.of_str(body))
+        let error = reply.field("error")?
+        if error.kind()? == .Str {
+            return .Provider { status: .Some(status), kind: reply.str_or("code", "error")?, message: error.as_str()?, wait_ms }
+        }
+        let kind = error.opt_str("code")? ?? error.opt_str("type")? ?? "error"
+        .Provider { status: .Some(status), kind, message: error.str_or("message", "")?, wait_ms }
+    } catch { _ => .Provider { status: .Some(status), kind: "http", message: body.clone(), wait_ms } }
+}

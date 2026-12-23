@@ -8,6 +8,9 @@ pub enum Event {
     Text { text: str },
     /// More of the model's thinking.
     Reasoning { text: str },
+    /// A finished stretch of thinking in the provider's own JSON, often signed or encrypted. The next
+    /// request has to send it back unchanged.
+    Sealed { block: str },
     /// A tool the model wants run. `input` is JSON text, sent once it is complete. It can be cut
     /// short when the answer stops with `.Length`.
     ToolCall { id: str, name: str, input: str },
@@ -34,10 +37,17 @@ pub struct Usage {
 
 @derive(Eq, Show)
 pub enum Error {
-    /// The provider reported an error, such as `overloaded_error`.
-    Provider { kind: str, message: str },
+    /// The provider said no. `status` is the HTTP status, or `.None` if the answer had already
+    /// started. `wait_ms` is how long the provider asked to be left alone.
+    Provider { status: Option<u16>, kind: str, message: str, wait_ms: Option<u64> },
+    /// Nothing was sent, because the model's settings can't work.
+    Setup { why: str },
+    /// The provider couldn't be reached, or the connection broke.
+    Network { why: str },
     /// The stream isn't what the provider documents.
     Garbled { why: str },
     /// The stream ended before the answer did.
     Interrupted,
+    /// The model was still calling tools after `Chat.max_steps` answers.
+    TooManySteps,
 }

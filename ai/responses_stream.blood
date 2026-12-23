@@ -1,0 +1,107 @@
+/// Reads the event stream of the Responses API, which OpenAI and xAI share.
+namespace ai
+
+pub struct Responses {
+    /// Messages whose text has been streaming, by output index.
+    priv streamed: Set<u64> = Set.new()
+    priv called: bool = false
+    priv refused: bool = false
+    priv finished: bool = false
+}
+
+impl Format for Responses {
+    fn start() -> Self { Responses {} }
+    fn finished(f: Self) -> bool { f.finished }
+    fn read(mut f: Self, event: std.json.Cursor, emit: |move Event|) fails { std.json.Bad, Error } {
+        match event.field("type")?.as_str()? {
+            "response.output_text.delta" => {
+                let _ = f.streamed.insert(event.field("output_index")?.as_u64()?)
+                send_text(event.field("delta")?.as_str()?, emit)
+            },
+            "response.refusal.delta" => {
+                f.refused = true
+                let _ = f.streamed.insert(event.field("output_index")?.as_u64()?)
+                send_text(event.field("delta")?.as_str()?, emit)
+            },
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                send_reasoning(event.field("delta")?.as_str()?, emit)
+            },
+            "response.output_item.done" => {
+                read_item(mut f, event.field("output_index")?.as_u64()?, event.field("item")?, emit)?
+            },
+            "response.completed" | "response.incomplete" | "response.failed" => {
+                let response = event.field("response")?
+                if object(response, "error")? is .Some(error) { fail provider_error(error)? }
+                let reason: Option<str> = .None
+                if object(response, "incomplete_details")? is .Some(details) { reason = details.opt_str("reason")? }
+                let complete = event.field("type")?.as_str()? == "response.completed"
+                f.finished = true
+                emit(.Done {
+                    stop: match reason {
+                        .Some("max_output_tokens") => .Length,
+                        .Some("content_filter") => .Refused,
+                        _ => if f.called { .ToolCalls } else if f.refused { .Refused } else if complete { .End } else { .Other },
+                    },
+                    usage: read_responses_usage(response)?,
+                })
+            },
+            "error" => fail provider_error(object(event, "error")? ?? event)?,
+            // Progress notices, and whatever is added next.
+            _ => {},
+        }
+    }
+}
+
+priv fn read_item(mut f: Responses, index: u64, item: std.json.Cursor, emit: |move Event|) fails { std.json.Bad } {
+    match item.field("type")?.as_str()? {
+        "message" => {
+            // xAI can send a short message whole, without streaming it.
+            if f.streamed.contains(index) { return }
+            let parts = item.field("content")?
+            while parts.next_elem()? is .Some(part) {
+                send_text(part.str_or("text", "")?, emit)
+                let refusal = part.str_or("refusal", "")?
+                if !refusal.is_empty() {
+                    f.refused = true
+                    send_text(refusal, emit)
+                }
+            }
+        },
+        "reasoning" => emit(.Sealed { block: raw_json(item)? }),
+        "function_call" => {
+            f.called = true
+            emit(.ToolCall {
+                id: item.field("call_id")?.as_str()?,
+                name: item.field("name")?.as_str()?,
+                input: item.field("arguments")?.as_str()?,
+            })
+        },
+        kind => emit(.Skipped { kind: kind.clone() }),
+    }
+}
+
+priv fn read_responses_usage(response: std.json.Cursor) -> Usage fails { std.json.Bad } {
+    let out = Usage {}
+    let .Some(usage) = object(response, "usage")? else { return out }
+    out.input = usage.opt_u64("input_tokens")? ?? 0
+    out.output = usage.opt_u64("output_tokens")? ?? 0
+    if object(usage, "input_tokens_details")? is .Some(details) {
+        out.cache_read = details.opt_u64("cached_tokens")? ?? 0
+        out.cache_write = details.opt_u64("cache_write_tokens")? ?? 0
+    }
+    if object(usage, "output_tokens_details")? is .Some(details) { out.reasoning = details.opt_u64("reasoning_tokens")? }
+    // xAI has been seen leaving the cached tokens out of the total.
+    if out.cache_read > out.input { out.input += out.cache_read }
+    out
+}
+
+/// A field that is an object; missing and null are both `.None`.
+priv fn object(from: std.json.Cursor, name: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let .Some(value) = from.opt_field(name)? else { return .None }
+    if value.kind()? == .Object { .Some(value) } else { .None }
+}
+
+priv fn provider_error(error: std.json.Cursor) -> Error fails { std.json.Bad } {
+    let kind = error.opt_str("code")? ?? error.opt_str("type")? ?? "error"
+    .Provider { status: .None, kind, message: error.opt_str("message")? ?? "", wait_ms: .None }
+}

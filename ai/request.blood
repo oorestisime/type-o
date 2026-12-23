@@ -1,0 +1,118 @@
+/// Writes a conversation as the JSON each API expects.
+namespace ai
+
+/// Anthropic makes every request say how long the answer may be. All its current models allow this.
+priv const DEFAULT_MAX_TOKENS: u64 = 32_000
+
+pub fn request_body(model: Model, chat: Chat) -> str {
+    match model.api {
+        .Messages => messages_body(model, chat),
+        .Responses => responses_body(model, chat),
+    }
+}
+
+priv fn messages_body(model: Model, chat: Chat) -> str {
+    let messages: Vec<str> = []
+    for message in chat.messages {
+        messages.push(match message {
+            .User { text } => "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${quoted(text)}}]}",
+            .Assistant { parts } => {
+                let blocks: Vec<str> = []
+                for part in parts {
+                    match part {
+                        .Text { text } => blocks.push("{\"type\":\"text\",\"text\":${quoted(text)}}"),
+                        // Thinking from another kind of provider means nothing here.
+                        .Sealed { block } => if !is_reasoning_item(block) { blocks.push(block.clone()) },
+                        .ToolCall { id, name, input } => {
+                            // A model can write broken JSON; sending it back would break the request.
+                            let input = if is_object(input) { input } else { "{}" }
+                            blocks.push("{\"type\":\"tool_use\",\"id\":${quoted(id)},\"name\":${quoted(name)},\"input\":$input}")
+                        },
+                    }
+                }
+                "{\"role\":\"assistant\",\"content\":${list(blocks)}}"
+            },
+            .Tools { results } => {
+                let blocks: Vec<str> = []
+                for r in results {
+                    let failed = if r.failed { ",\"is_error\":true" } else { "" }
+                    blocks.push("{\"type\":\"tool_result\",\"tool_use_id\":${quoted(r.id)},\"content\":${quoted(r.output)}$failed}")
+                }
+                "{\"role\":\"user\",\"content\":${list(blocks)}}"
+            },
+        })
+    }
+    let fields: Vec<str> = [
+        "\"model\":${quoted(model.name)}",
+        "\"max_tokens\":${chat.max_tokens ?? DEFAULT_MAX_TOKENS}",
+        "\"messages\":${list(messages)}",
+        "\"stream\":true",
+    ]
+    if !chat.system.is_empty() { fields.push("\"system\":[{\"type\":\"text\",\"text\":${quoted(chat.system)}}]") }
+    if !chat.tools.is_empty() {
+        let tools: Vec<str> = []
+        for t in chat.tools { tools.push("{\"name\":${quoted(t.name)}${described(t)},\"input_schema\":${t.schema}}") }
+        fields.push("\"tools\":${list(tools)}")
+    }
+    "{${std.text.join(fields, ",")}}"
+}
+
+priv fn responses_body(model: Model, chat: Chat) -> str {
+    let items: Vec<str> = []
+    if !chat.system.is_empty() { items.push("{\"role\":\"system\",\"content\":${quoted(chat.system)}}") }
+    for message in chat.messages {
+        match message {
+            .User { text } => {
+                items.push("{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":${quoted(text)}}]}")
+            },
+            .Assistant { parts } => for part in parts {
+                match part {
+                    .Text { text } => items.push("{\"role\":\"assistant\",\"content\":${quoted(text)}}"),
+                    .Sealed { block } => if is_reasoning_item(block) { items.push(block.clone()) },
+                    .ToolCall { id, name, input } => {
+                        items.push("{\"type\":\"function_call\",\"call_id\":${quoted(id)},\"name\":${quoted(name)},\"arguments\":${quoted(input)}}")
+                    },
+                }
+            },
+            .Tools { results } => for r in results {
+                items.push("{\"type\":\"function_call_output\",\"call_id\":${quoted(r.id)},\"output\":${quoted(r.output)}}")
+            },
+        }
+    }
+    let fields: Vec<str> = [
+        "\"model\":${quoted(model.name)}",
+        "\"input\":${list(items)}",
+        // The provider keeps no copy, so it has to hand over its thinking, encrypted, for next time.
+        "\"store\":false",
+        "\"include\":[\"reasoning.encrypted_content\"]",
+        "\"stream\":true",
+    ]
+    if chat.max_tokens is .Some(max) { fields.push("\"max_output_tokens\":$max") }
+    if !chat.tools.is_empty() {
+        let tools: Vec<str> = []
+        // Without `strict: false`, OpenAI makes optional fields required.
+        for t in chat.tools {
+            tools.push("{\"type\":\"function\",\"name\":${quoted(t.name)}${described(t)},\"parameters\":${t.schema},\"strict\":false}")
+        }
+        fields.push("\"tools\":${list(tools)}")
+    }
+    "{${std.text.join(fields, ",")}}"
+}
+
+priv fn quoted(text: str) -> str { std.json.encode(text) }
+
+priv fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+priv fn described(tool: ToolSpec) -> str {
+    if tool.about.is_empty() { "" } else { ",\"description\":${quoted(tool.about)}" }
+}
+
+priv fn is_reasoning_item(block: str) -> bool {
+    let kind = try { std.json.Cursor.new(std.bytes.of_str(block)).field("type")?.as_str()? } catch { std.json.Bad { .. } => "unknown" }
+    kind == "reasoning"
+}
+
+priv fn is_object(text: str) -> bool {
+    let value: Option<std.json.Value> = try { .Some(std.json.Value.parse(text)?) } catch { std.json.Bad { .. } => .None }
+    value is .Some(.Object { .. })
+}

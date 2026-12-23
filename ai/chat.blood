@@ -1,0 +1,126 @@
+/// A conversation with a model.
+namespace ai
+
+pub struct Chat {
+    /// Standing instructions for the model.
+    pub system: str = ""
+    pub messages: Vec<Message> = []
+    pub tools: Vec<ToolSpec> = []
+    /// The longest answer to accept, in tokens. `.None` leaves it to the provider.
+    pub max_tokens: Option<u64> = .None
+    /// How many answers `run` may ask for before it gives up.
+    pub max_steps: u64 = 20
+}
+
+@derive(Eq, Show)
+pub enum Message {
+    User { text: str },
+    Assistant { parts: Vec<Part> },
+    /// What the tools said, one result for each call in the message before.
+    Tools { results: Vec<ToolResult> },
+}
+
+/// A piece of the model's answer, as it has to be sent back.
+@derive(Eq, Show)
+pub enum Part {
+    Text { text: str },
+    /// Thinking, in the provider's own JSON.
+    Sealed { block: str },
+    ToolCall { id: str, name: str, input: str },
+}
+
+@derive(Eq, Show)
+pub struct ToolResult { pub id: str, pub output: str, pub failed: bool = false }
+
+@derive(Eq, Show)
+pub struct Answer {
+    /// Everything the model said, without its thinking or tool calls.
+    pub text: str = ""
+    pub parts: Vec<Part> = []
+    pub stop: Stop = .Other
+    pub usage: Usage = Usage {}
+}
+
+pub fn Chat.new(system: str) -> Chat { Chat { system: system.clone() } }
+
+pub fn Chat.user(mut chat: Chat, text: str) { chat.messages.push(.User { text: text.clone() }) }
+
+/// Asks for one answer, passing on each piece as it arrives, and adds it to the conversation. If it
+/// fails, the conversation is left as it was.
+pub fn Chat.send(mut chat: Chat, model: Model, emit: |Event|) -> Answer needs { Models } fails { Error } {
+    let answer = Answer {}
+    // The text still arriving; it becomes a part once something else follows it.
+    let open = ""
+    Models.answer(model, chat) { move event =>
+        emit(event)
+        add_event(mut answer, mut open, move event)
+    }?
+    close_text(mut answer, mut open)
+    if !answer.parts.is_empty() { chat.messages.push(.Assistant { parts: answer.parts.clone() }) }
+    answer
+}
+
+/// Asks for an answer and runs the tools the model calls until it is done. `handle` gets each call
+/// and returns what to tell the model. If `handle` fails, so does `run`: to let the model react to a
+/// problem, return a description of it instead. `usage` covers every step.
+pub fn Chat.run<T: Toolset + std.Json>(mut chat: Chat, model: Model, handle: |move T| -> str fails E) -> Answer
+    needs { Models }
+    fails { Error, E } {
+    chat.tools = tools_of<T>()
+    let usage = Usage {}
+    for _ in 0..chat.max_steps {
+        let answer = chat.send(model) { _ => {} }?
+        usage.add(answer.usage)
+        if answer.stop != .ToolCalls {
+            answer.usage = usage
+            return answer
+        }
+        let results: Vec<ToolResult> = []
+        for part in answer.parts {
+            let .ToolCall { id, name, input } = part else { continue }
+            let call: Result<T, std.json.Bad> = try tool_call<T>(name, input)
+            results.push(match move call {
+                .Ok(tool) => ToolResult { id: id.clone(), output: handle(move tool)? },
+                .Err(bad) => ToolResult {
+                    id: id.clone(), failed: true,
+                    output: "No tool `$name` takes this input. Check the name and the schema. ($bad)",
+                },
+            })
+        }
+        chat.messages.push(.Tools { results })
+    }
+    fail .TooManySteps
+}
+
+pub fn Usage.add(mut total: Usage, more: Usage) {
+    total.input += more.input
+    total.cache_read += more.cache_read
+    total.cache_write += more.cache_write
+    total.output += more.output
+    if more.reasoning is .Some(n) { total.reasoning = .Some(n + (total.reasoning ?? 0)) }
+}
+
+priv fn add_event(mut answer: Answer, mut open: str, move event: Event) {
+    match move event {
+        .Text { text } => open.push(text),
+        .Sealed { block } => {
+            close_text(mut answer, mut open)
+            answer.parts.push(.Sealed { block })
+        },
+        .ToolCall { id, name, input } => {
+            close_text(mut answer, mut open)
+            answer.parts.push(.ToolCall { id, name, input })
+        },
+        .Done { stop, usage } => {
+            answer.stop = stop
+            answer.usage = usage
+        },
+        .Reasoning { .. } | .Skipped { .. } => {},
+    }
+}
+
+priv fn close_text(mut answer: Answer, mut open: str) {
+    if open.is_empty() { return }
+    answer.text.push(open)
+    answer.parts.push(.Text { text: std.mem.replace<str>(mut open, "") })
+}

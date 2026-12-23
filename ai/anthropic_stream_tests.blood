@@ -22,10 +22,10 @@ priv const OVERLOADED: str = r#"data: {"type":"error","error":{"type":"overloade
 
 priv fn read_all(body: str) -> (Vec<Event>, Option<Error>) {
     let seen: Vec<Event> = []
-    let stream = AnthropicStream.new()
+    let reader = Reader.new<Anthropic>()
     let error: Option<Error> = try {
-        stream.feed(std.bytes.of_str(body)) { move event => seen.push(move event) }?
-        stream.end()?
+        reader.feed(std.bytes.of_str(body)) { move event => seen.push(move event) }?
+        reader.end()?
         .None
     } catch { e => .Some(e) }
     (seen, error)
@@ -48,7 +48,7 @@ test "a dropped connection is an error, not a short answer" {
 
 test "an error from the provider keeps its kind" {
     let (_, error) = read_all("$START$OVERLOADED")
-    assert error == .Some(Error.Provider { kind: "overloaded_error", message: "Overloaded" })
+    assert error == .Some(Error.Provider { status: .None, kind: "overloaded_error", message: "Overloaded", wait_ms: .None })
 }
 
 test "broken JSON is refused and unknown events are ignored" {

@@ -1,0 +1,55 @@
+namespace ai
+
+/// Where to look.
+@derive(std.Json, Schema, Eq, Show)
+priv struct Place {
+    /// City name, in "English".
+    city: str
+    /// ISO country code
+    country: Option<str>
+    days: u8 = 3
+    units: Units
+    tags: Vec<str>
+}
+
+@derive(std.Json, Schema, Eq, Show)
+priv enum Units { Metric, @std.Json(rename: "us") Imperial }
+
+test "a struct's schema comes from its fields and doc comments" {
+    assert schema_of<Place>() == r#"{"type":"object","description":"Where to look.","properties":{"city":{"type":"string","description":"City name, in \"English\"."},"country":{"type":"string","description":"ISO country code"},"days":{"type":"integer","minimum":0,"maximum":255},"units":{"type":"string","enum":["Metric","us"]},"tags":{"type":"array","items":{"type":"string"}}},"required":["city","units","tags"],"additionalProperties":false}"#
+}
+
+@derive(std.Json, Toolset, Eq, Show)
+priv enum Kit {
+    /// Get the weather for a city.
+    Weather { city: str, days: u8 = 3 },
+    @std.Json(rename: "send_email") SendEmail { to: str },
+    /// What time is it?
+    Now,
+}
+
+test "an enum's variants become tools" {
+    let tools = tools_of<Kit>()
+    assert tools.len() == 3
+    assert tools[0] == ToolSpec {
+        name: "Weather",
+        about: "Get the weather for a city.",
+        schema: r#"{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer","minimum":0,"maximum":255}},"required":["city"],"additionalProperties":false}"#,
+    }
+    assert tools[1].name == "send_email"
+    assert tools[2].schema == r#"{"type":"object","properties":{},"additionalProperties":false}"#
+}
+
+test "a model's call becomes a value of the enum" {
+    assert tool_call<Kit>("Weather", r#"{"city":"Athens"}"#)? == Kit.Weather { city: "Athens", days: 3 }
+    assert tool_call<Kit>("send_email", r#"{"to":"a"}"#)? == Kit.SendEmail { to: "a" }
+    assert tool_call<Kit>("Now", "{}")? == Kit.Now
+}
+
+test "a call with bad input, a missing field or an unknown name is refused" {
+    for (name, input) in [("Weather", "{}"), ("Weather", r#"{"city":"Ath"#), ("Weather", r#"{"city":1}"#), ("Nope", "{}"), ("Weather", r#"{"city":"a"},"Now":{}"#)] {
+        let refused = try { let _ = tool_call<Kit>(name, input)?
+            false } catch { _ => true }
+        assert refused
+    }
+}
