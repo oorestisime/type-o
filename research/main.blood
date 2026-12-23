@@ -20,7 +20,7 @@ priv fn research(mut chat: ai.Chat, model: ai.Model, question: str) needs { ai.M
             _ => {},
         }
     }?
-    std.sys.Stdio.write_out("\n\nSources\n") ?? {}
+    std.sys.Stdio.write_out(if answer.sources.is_empty() { "\n" } else { "\n\nSources\n" }) ?? {}
     for i in 0..answer.sources.len() {
         let page = answer.sources[i]
         std.sys.Stdio.write_out("${i + 1}. ${page.title}\n   ${page.url}\n") ?? {}
