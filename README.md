@@ -25,7 +25,7 @@ packages underneath reach the network and read your system's certificates.
     deps: [
         Dep {
             name: "ai"
-            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b69d0a8c1b0955e4546997bc707ebf74087f369e", path: "ai" }
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "9140a5940a8f2aac738ad79240a5c71c02652fbc", path: "ai" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
@@ -181,6 +181,8 @@ let found = chat.send(model) { _ => {} }?
 for page in found.sources { std.sys.Stdio.write_out("${page.title} ${page.url}\n")? }
 ```
 
+While it works, `event is .Search { what }` tells you what it's searching for or which page it opened.
+
 `ask` can search too, so a question about today can go straight into your own type. The exception is after
 `run`: while the chat has your own tools, search with `run` and then `ask`. The provider charges for each
 search. The Chat Completions format doesn't have it.
@@ -257,7 +259,8 @@ PDFs. An agent framework and UI components aren't planned.
 Vercel's [AI SDK](https://github.com/vercel/ai) is the answer key.
 
 **Reading.** Its repository includes saved provider streams. We replay them through the AI SDK and through
-Type O, then compare the text, reasoning, tool calls, token counts, stop reasons, signatures and cited pages.
+Type O, then compare the text, reasoning, tool calls, token counts, stop reasons, signatures, searches and
+cited pages.
 
 | Provider | Same answer | Different | Not supported yet |
 |---|---|---|---|
