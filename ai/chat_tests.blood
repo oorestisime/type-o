@@ -168,3 +168,9 @@ test "an answer that doesn't fit is an error that says why, and leaves the conve
         }
     }
 }
+
+test "running out of credit isn't temporary, unlike a rate limit" {
+    for (kind, temporary) in [("rate_limit_exceeded", true), ("insufficient_quota", false), ("credit_balance_exhausted", false)] {
+        assert Error.Provider { status: .Some(429), kind: kind.clone(), message: "", wait_ms: .None }.is_temporary() == temporary
+    }
+}

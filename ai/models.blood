@@ -62,6 +62,8 @@ pub layer Retry: Models needs { Models, std.sys.Clock } {
 /// Whether the same request could work later.
 pub fn Error.is_temporary(error: Error) -> bool {
     match error {
+        // Out of credit: OpenAI says so with 429, as if waiting would help.
+        .Provider { kind: "credit_balance_exhausted" | "insufficient_quota", .. } => false,
         .Provider { status: .Some(status), .. } => status == 408 || status == 409 || status == 429 || status >= 500,
         .Provider { status: .None, kind, .. } => {
             kind == "overloaded_error" || kind == "api_error" || kind == "rate_limit_error"
