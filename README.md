@@ -5,10 +5,11 @@
 Type O is the universal donor: the blood type that works with everyone. This is a library for calling
 AI models from Blood, with one interface over different providers.
 
-> **Status: early.** Claude has held a real conversation through it, tool call included, but typed
-> answers have only been tried against the local server. OpenAI, xAI and
-> OpenCode have only been reached with a made-up key, which they correctly refused. OpenAI and xAI are
-> also checked against the AI SDK; OpenCode uses the same format as OpenAI but has no check of its own.
+> **Status: early.** Two models have held a real conversation through it, with a tool call and a typed
+> answer: Claude, and Qwen3 running on our own computer in llama.cpp, in both of OpenAI's formats.
+> OpenAI, xAI and OpenCode themselves have only been reached with a made-up key, which they correctly
+> refused. OpenAI and xAI are also checked against the AI SDK; OpenCode uses the same format as OpenAI but
+> has no check of its own.
 >
 > **Blood's encryption (TLS) is pre-alpha and unaudited**, by its own description, and your API key
 > travels over it. Use a key with a low spending limit.
@@ -22,7 +23,7 @@ packages underneath reach the network and read your system's certificates.
     deps: [
         Dep {
             name: "ai"
-            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "664aeb700029dbdc96d945217ef95073cf0d7a32", path: "ai" }
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "8c948f755c8640cd3938ea02c4a1f27968038862", path: "ai" }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
@@ -99,7 +100,18 @@ There's a complete program in [`example`](example/main.blood).
 | `ai.xai(name, key)` | Grok |
 | `ai.opencode(name, key, session)` | Any model on OpenCode, paid from your balance |
 | `ai.opencode_go(name, key, app, session)` | An OpenCode Go subscription |
-| `ai.Model.at(api, base, name, key)` | Anything else that speaks Anthropic's Messages or OpenAI's Responses format, including on your own computer |
+| `ai.Model.at(api, base, name, key)` | Any other server, including on your own computer |
+
+Most other providers copied OpenAI's older format, Chat Completions. Give `Model.at` their address:
+
+```blood
+let hosted = ai.Model.at(.Completions, "https://openrouter.ai/api/v1", "some/model", key)
+let local = ai.Model.at(.Completions, "http://localhost:8080/v1", "qwen3", "")
+```
+
+Groq is at `https://api.groq.com/openai/v1`, Mistral at `https://api.mistral.ai/v1` and DeepSeek at
+`https://api.deepseek.com/v1`. We haven't tried these with a real key. Some servers ignore the format
+`ask` requests. If the answer then doesn't fit your type, you get `WrongShape`, not a value of the wrong type.
 
 OpenCode [means Go for coding agents](https://opencode.ai/docs/console/go/#where-can-i-use-it) and asks
 each one to send its own name, so `app` is required. Wait for the Blood release after 0.0.19 before using
@@ -121,9 +133,8 @@ test "it says no" {
 
 ## Not there yet
 
-Images and files, a thinking-effort setting, Anthropic's prompt caching, tools that run on
-the provider's side, and OpenAI's older Chat Completions format, which many smaller providers use. An agent
-framework and UI components aren't planned.
+Images and files, a thinking-effort setting, Anthropic's prompt caching, and tools that
+run on the provider's side. An agent framework and UI components aren't planned.
 
 ## How it's tested
 
@@ -137,11 +148,12 @@ Type O, then compare the text, reasoning, tool calls, token counts, stop reasons
 | Anthropic | 13 | 0 | 20 |
 | OpenAI | 12 | 0 | 23 |
 | xAI | 3 | 0 | 4 |
+| Chat Completions | 8 | 0 | 0 |
 
 "Not supported yet" is mostly tools that run on the provider's side, such as web search. Type O reports
 those as `Skipped` instead of dropping them silently.
 
-Networks cut streams anywhere, so each one is also replayed in pieces: 767,693 different cuts, and none
+Networks cut streams anywhere, so each one is also replayed in pieces: 841,392 different cuts, and none
 changed an answer.
 
 **Sending.** The AI SDK and Type O hold the same conversation with a local server, with a tool call and a
@@ -153,7 +165,7 @@ To run it all yourself, with Blood 0.0.19 and Node:
 blood test
 blood build replay.main -o replay-bin
 (cd compare && npm ci && node compare.mjs && node requests.mjs)
-for p in anthropic openai xai; do ./replay-bin --cut fixtures/$p; done
+for p in anthropic openai xai completions; do ./replay-bin --cut fixtures/$p; done
 ```
 
 ## License
