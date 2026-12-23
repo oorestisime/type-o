@@ -8,7 +8,7 @@ Type O is the universal donor: the blood type that works with everyone. This is 
 AI models from Blood, with one interface over different providers.
 
 > **Status: early.** Claude, GPT and a small Qwen3 running on our own computer have each held a real
-> conversation through it, with tool calls and typed answers. Claude and GPT have also read pictures. xAI and OpenCode have only been reached with
+> conversation through it, with tool calls and typed answers. Claude and GPT have also read pictures and PDFs. xAI and OpenCode have only been reached with
 > a made-up key, which they correctly refused. xAI is also checked against the AI SDK; OpenCode uses the
 > same format as OpenAI but has no check of its own.
 >
@@ -24,7 +24,7 @@ packages underneath reach the network and read your system's certificates.
     deps: [
         Dep {
             name: "ai"
-            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "e24420741d410f316a4ac48ed73b49f8969236b2", path: "ai" }
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "e332c429499719830dd272250574bdd1d09226b4", path: "ai" }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
@@ -90,18 +90,38 @@ It works for structs, enums without fields, lists and plain values. The provider
 type, including `null` for an optional field. If the model refuses, is cut short or breaks a number limit,
 you get an `ai.Error.WrongShape` with what it said.
 
-### Pictures
+### Pictures and PDFs
 
-Show the model a PNG, JPEG, GIF or WebP. It works with typed answers too, so a photo of a receipt can
-become your own `Receipt`:
+Show the model a PNG, JPEG, GIF, WebP or PDF. It works with typed answers too, so a photo of a receipt
+can become your own `Receipt`:
 
 ```blood
 chat.user_with("What did I spend?", [ai.Image.file("receipt.jpg")?])
 let receipt = chat.ask<Receipt>(model)?
 ```
 
-Use `ai.Image.new(bytes)` for one you already have in memory. Pictures are sent as they are, so shrink
-big ones first: providers have size limits.
+Use `ai.Pdf.file` for a PDF, and `Image.new(bytes)` or `Pdf.new(bytes)` for one you already have in
+memory. Files are sent as they are, so shrink big ones first: providers have size limits. xAI doesn't take
+PDFs this way.
+
+Tools can show things as well. Use `run_with` and return an `ai.Output`, and an agent can look at its own
+screen:
+
+```blood
+let seen = chat.run_with<Tool>(model) { move tool =>
+    match tool { .Weather { city } => ai.Output { text: city, files: [ai.Image.file("sky.png")?] } }
+}?
+```
+
+### Cost and effort
+
+`chat.effort = .Some(.Low)` makes the model think less, for quicker and cheaper answers. It goes up to
+`.Max`, though not every model knows every level.
+
+Claude's prompt caching is on by itself once a conversation has tools or a second question. In our
+four-step test, three quarters of the input came from the cache, which makes the input about 60% cheaper
+at Anthropic's standard prices. OpenAI caches without being asked. Set `chat.cache = false` to turn
+Claude's off.
 
 There's a complete program in [`example`](example/main.blood).
 
@@ -149,8 +169,8 @@ test "it says no" {
 
 ## Not there yet
 
-PDFs and other files, pictures in a tool's result, a thinking-effort setting, Anthropic's prompt caching, and tools that
-run on the provider's side. An agent framework and UI components aren't planned.
+Tools that run on the provider's side, such as web search, and files other than pictures and PDFs. An
+agent framework and UI components aren't planned.
 
 ## How it's tested
 
@@ -172,8 +192,8 @@ those as `Skipped` instead of dropping them silently.
 Networks cut streams anywhere, so each one is also replayed in pieces: 841,392 different cuts, and none
 changed an answer.
 
-**Sending.** The AI SDK and Type O hold the same conversation with a local server, with a picture, a tool
-call and a typed answer, and we compare the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
+**Sending.** The AI SDK and Type O hold the same conversation with a local server, with a picture, a PDF,
+a tool call and a typed answer, and we compare the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
 
 To run it all yourself, with Blood 0.0.19 and Node:
 
