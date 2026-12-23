@@ -1,0 +1,5 @@
+.blood/
+reference/
+node_modules/
+*.o
+*.obj
