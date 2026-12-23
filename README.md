@@ -13,6 +13,26 @@ AI models from Blood, with one interface over different providers.
 
 ## Use it
 
+Add this to your `package.blood`, then run `blood pkg lock`. The `grants` let the HTTP and encryption
+packages underneath reach the network and read your system's certificates.
+
+```blood
+    deps: [
+        Dep {
+            name: "ai"
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b85e15790a03bd81e5153b440491b4135a77ac85", path: "ai" }
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+    ]
+    grants: [
+        Grant { via: ["ai", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ai", "http.tls"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["ai", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["ai", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["ai", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+```
+
 Describe your tools as an enum. The doc comments tell the model when to use each one, and the compiler
 makes sure you handle them all.
 
@@ -40,7 +60,7 @@ pub fn main() fails { ai.Error, std.sys.IoError } {
 
 ```blood
 let answer = chat.send(model) { event =>
-    if event is .Text { text } { std.sys.Stdio.eprint(text) }
+    if event is .Text { text } { std.sys.Stdio.write_out(text) ?? {} }
 }?
 ```
 
