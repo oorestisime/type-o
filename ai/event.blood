@@ -48,6 +48,8 @@ pub enum Error {
     Setup { why: str },
     /// The provider couldn't be reached, or the connection broke.
     Network { why: str },
+    /// The answer wasn't complete within `Model.time_limit_ms`.
+    TimedOut,
     /// The stream isn't what the provider documents.
     Garbled { why: str },
     /// The stream ended before the answer did.

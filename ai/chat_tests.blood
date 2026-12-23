@@ -264,3 +264,35 @@ test "a saved chat comes back the same, with everything in it" {
     let old = std.json.decode<Chat>(r#"{"system":"a","messages":[]}"#)?
     assert old == Chat.new("a")
 }
+
+test "choose takes one of your choices and nothing else" {
+    let choices: Vec<str> = ["Dairy", "Fruit \"n\" veg"]
+    for (said, fits) in [(r#"{"answer":"Fruit ”n” veg"}"#, true), (r#"{"answer":"Bakery"}"#, false), ("Dairy", false)] {
+        let script: Vec<Vec<Event>> = [[.Text { text: said.clone() }, done(.End)]]
+        provide { Fake(move script) } {
+            let chat = Chat.new("")
+            chat.user("Where do apples go?")
+            let picked = try chat.choose(model(), choices)
+            assert (if fits { picked is .Ok(one) && one == choices[1] } else { picked is .Err(.WrongShape { .. }) })
+            assert chat.messages.len() == (if fits { 2 } else { 1 })
+            assert (try chat.choose(model(), [])) is .Err(.Setup { .. })
+        }
+    }
+}
+
+test "retries stop at the time limit" {
+    // The limit, then whether it recovers and after how long. It would take 6 seconds.
+    let cases: Vec<(u64, bool, u64)> = [(7_000, true, 6_000), (6_000, false, 2_000), (1_000, false, 0)]
+    for (limit, recovers, waited) in cases {
+        provide { std.sys.Clock.Test } {
+            provide { Flaky([], refusal(529, .None)), Retry } {
+                let chat = Chat.new("")
+                chat.user("hi")
+                let hurried = model()
+                hurried.time_limit_ms = .Some(limit)
+                assert (try chat.send(hurried) { _ => {} }).is_ok() == recovers
+                assert std.sys.Clock.now() / 1_000_000 == waited
+            }
+        }
+    }
+}

@@ -154,6 +154,13 @@ It works for structs, enums without fields, lists and plain values. The provider
 type, including `null` for an optional field. If the model refuses, is cut short or breaks a number limit,
 you get an `ai.Error.WrongShape` with what it said.
 
+When you only know the choices while your program runs, such as your user's own folders, use `choose`. It
+returns one of them, exactly as you wrote it:
+
+```blood
+let folder = chat.choose(model, folders)?
+```
+
 ### Pictures and PDFs
 
 Show the model a PNG, JPEG, GIF, WebP or PDF. It works with typed answers too, so a photo of a receipt
@@ -197,6 +204,11 @@ four-step test, three quarters of the input came from the cache, which makes the
 at Anthropic's standard prices. OpenAI caches without being asked. Set `chat.cache = false` to turn
 Claude's off.
 
+### Time limits
+
+`model.time_limit_ms = .Some(30_000)` gives up with `ai.Error.TimedOut` if an answer isn't complete within 30
+seconds, retries included. Without it, Type O waits as long as the answer keeps coming.
+
 ### Complete programs
 
 [`example`](example/main.blood) is the program above. [`research`](research/main.blood) is a research agent for
@@ -232,8 +244,8 @@ Groq is at `https://api.groq.com/openai/v1`, Mistral at `https://api.mistral.ai/
 For OpenAI's own models, use `ai.openai`: some of them refuse tools in the older format.
 
 OpenCode [means Go for coding agents](https://opencode.ai/docs/console/go/#where-can-i-use-it) and asks
-each one to send its own name, so `app` is required. Wait for the Blood release after 0.0.19 before using
-it: 0.0.19 also sends the name `blood`.
+each one to send its own name, so `app` is required. Don't use it yet: Blood 0.0.20 also sends
+the name `blood`.
 
 ### Tests
 
@@ -281,7 +293,7 @@ a tool call, a web search and a typed answer, and we compare the requests. The f
 **MCP.** We run five real servers through the AI SDK and Type O, four with the current protocol and one with
 the older one. They offer the same tools and give the same answers.
 
-To run it all yourself, with Blood 0.0.19, Node and [uv](https://docs.astral.sh/uv/):
+To run it all yourself, with Blood 0.0.20, Node and [uv](https://docs.astral.sh/uv/):
 
 ```sh
 blood test

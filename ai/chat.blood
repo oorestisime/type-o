@@ -113,7 +113,32 @@ pub fn Chat.send(mut chat: Chat, model: Model, emit: |Event|) -> Answer needs { 
 /// Asks for an answer as a value of your type, and adds it to the conversation. It can search
 /// the web here but not call your tools: use `run` first if it needs them, and then it can't search. If it fails, the conversation is left as it was.
 pub fn Chat.ask<T: Schema + std.Json>(mut chat: Chat, model: Model) -> T needs { Models } fails { Error } {
-    let schema = strict_schema_of<T>()
+    chat.ask_for<T>(model, strict_schema_of<T>()) { _ => true }?
+}
+
+/// Asks the model to pick one of `choices`, for when you only know them while running: your user's
+/// folders, say. If they're fixed, `ask` for an enum instead. Otherwise it works like `ask`.
+pub fn Chat.choose(mut chat: Chat, model: Model, choices: Vec<str>) -> str needs { Models } fails { Error } {
+    if choices.is_empty() { fail .Setup { why: "there is nothing to choose from" } }
+    let labels: Vec<str> = [choice_label(one) for one in choices]
+    let picked = chat.ask_for<str>(model, "{\"type\":\"string\",\"enum\":${std.json.encode(labels)}}") { said => labels.contains(said) }?
+    for at in 0..labels.len() { if labels[at] == picked { return choices[at].clone() } }
+    picked
+}
+
+/// `choice` without what providers refuse in a schema: OpenAI takes no straight quotes or line
+/// breaks, and Claude no control characters.
+priv fn choice_label(choice: str) -> str {
+    let out = ""
+    for c in choice.chars() {
+        if c == '"' { out.push("”") } else if c < ' ' { out.push(" ") } else { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// Asks for an answer that follows `schema` and is `allowed`.
+priv fn Chat.ask_for<T: std.Json>(mut chat: Chat, model: Model, move schema: str, allowed: |T| -> bool) -> T
+    needs { Models } fails { Error } {
     // Providers only take an object, so anything else travels inside one.
     let wrapped = !schema.starts_with("{\"type\":\"object\"")
     if wrapped {
@@ -127,17 +152,18 @@ pub fn Chat.ask<T: Schema + std.Json>(mut chat: Chat, model: Model) -> T needs {
     // It may have said something before it searched.
     let json = answer.text.clone()
     for part in answer.parts { if part is .Text { text } { json = text.clone() } }
-    try {
+    let read: Result<T, std.json.Bad> = try {
         if wrapped {
             let inner = raw_json(std.json.Cursor.new(std.bytes.of_str(json)).field("answer")?)?
             std.json.decode<T>(inner)?
         } else { std.json.decode<T>(json)? }
-    } catch {
-        bad => {
-            chat.messages.truncate(before)
-            fail .WrongShape { stop: answer.stop, text: answer.text, why: "$bad" }
-        },
     }
+    let why = match move read {
+        .Ok(value) => if allowed(value) { return value } else { "it isn't one of the choices" },
+        .Err(bad) => "$bad",
+    }
+    chat.messages.truncate(before)
+    fail .WrongShape { stop: answer.stop, text: answer.text, why }
 }
 
 /// Asks for an answer and runs the tools the model calls until it is done. `handle` gets each call

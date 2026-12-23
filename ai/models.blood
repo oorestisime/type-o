@@ -33,15 +33,17 @@ pub layer Fake(move answers: Vec<Vec<Event>>): Models {
 }
 
 /// Tries again, up to twice, when a provider is busy or unreachable. Never after part of an answer
-/// has arrived.
+/// has arrived, and never past the model's time limit.
 pub layer Retry: Models needs { Models, std.sys.Clock } {
     fn answer(model: Model, chat: Chat, emit: |move Event|) fails { Error } {
+        let began = std.sys.Clock.now()
+        let attempt = model.clone()
         let wait: u64 = 2_000
         let tries: u64 = 1
         loop {
             let started = false
             let failed: Option<Error> = try {
-                Models.answer(model, chat) { move event =>
+                Models.answer(attempt, chat) { move event =>
                     started = true
                     emit(move event)
                 }?
@@ -49,11 +51,15 @@ pub layer Retry: Models needs { Models, std.sys.Clock } {
             } catch { e => .Some(e) }
             let .Some(error) = failed else { return }
             if started || tries == 3 || !error.is_temporary() { fail error }
-            if error is .Provider { wait_ms: .Some(asked), .. } {
-                // Longer than this and the caller should decide.
-                if asked > 60_000 { fail error }
-                std.sys.Clock.sleep(std.time.millis(asked.to_i64()))
-            } else { std.sys.Clock.sleep(std.time.millis(wait.to_i64())) }
+            let pause = if error is .Provider { wait_ms: .Some(asked), .. } { asked } else { wait }
+            // Longer than this and the caller should decide.
+            if pause > 60_000 { fail error }
+            if model.time_limit_ms is .Some(limit) {
+                let spent = (std.sys.Clock.now() - began) / 1_000_000 + pause
+                if spent >= limit { fail error }
+                attempt.time_limit_ms = .Some(limit - spent)
+            }
+            std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
             wait *= 2
             tries += 1
         }
@@ -71,7 +77,7 @@ pub fn Error.is_temporary(error: Error) -> bool {
                 || kind == "server_error" || kind == "rate_limit_exceeded"
         },
         .Network { .. } | .Interrupted => true,
-        .Setup { .. } | .Server { .. } | .Garbled { .. } | .WrongShape { .. } | .TooManySteps => false,
+        .Setup { .. } | .Server { .. } | .TimedOut | .Garbled { .. } | .WrongShape { .. } | .TooManySteps => false,
     }
 }
 
@@ -86,7 +92,8 @@ priv fn call<F: Format>(model: Model, path: str, chat: Chat, emit: |move Event|)
     let req = try { request(model, path, chat)? } catch {
         _ => fail .Setup { why: "the API key or a header has a character that isn't allowed" },
     }
-    let stream = try { http.HttpStream.open(req, config)? } catch { _ => fail .Network { why: "can't reach ${model.base}" } }
+    let began = std.sys.Clock.now()
+    let stream = try { http.HttpStream.open(req, config)? } catch { _ => fail lost(model, began, "can't reach ${model.base}") }
     defer http.HttpStream.close(move stream)
     if !stream.is_ok() {
         let status = stream.status()
@@ -96,10 +103,15 @@ priv fn call<F: Format>(model: Model, path: str, chat: Chat, emit: |move Event|)
     }
     let reader = Reader.new<F>()
     loop {
-        let chunk = try { stream.next_chunk()? } catch { _ => fail .Network { why: "the connection broke" } }
+        let chunk = try { stream.next_chunk()? } catch { _ => fail lost(model, began, "the connection broke") }
         let .Some(bytes) = chunk else { return reader.end(emit)? }
         reader.feed(bytes, emit)?
     }
+}
+
+/// Why there's no answer: the time ran out, or else `why`.
+priv fn lost(model: Model, began: u64, why: str) -> Error needs { std.sys.Clock } {
+    if model.time_limit_ms is .Some(limit) && (std.sys.Clock.now() - began) / 1_000_000 >= limit { .TimedOut } else { .Network { why: why.clone() } }
 }
 
 priv fn Chat.has_pdf(chat: Chat) -> bool {
@@ -114,9 +126,16 @@ priv fn Chat.has_pdf(chat: Chat) -> bool {
 }
 
 priv fn request(model: Model, path: str, chat: Chat) -> http.ClientRequest fails { http.InvalidHeader } {
+    let timeout = http.ClientTimeout.streaming()
+    if model.time_limit_ms is .Some(limit) {
+        // Zero would mean no limit. This alone decides how long the model may think.
+        timeout.total_ms = std.num.max(limit, 1)
+        timeout.headers_ms = timeout.total_ms
+        timeout.idle_ms = timeout.total_ms
+    }
     let req = http.ClientRequest.post("${model.base}/$path")
         .with_json_body(request_body(model, chat))
-        .with_timeout(http.ClientTimeout.streaming())
+        .with_timeout(timeout)
         .with_header("Accept", "text/event-stream")?
         .with_header("User-Agent", "type-o/0.0.1")?
     req = match model.api {

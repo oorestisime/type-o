@@ -68,7 +68,7 @@ priv fn answer<F: ai.Format>(file: str, body: [u8], first: u64, step: u64) -> An
         ai.Error.Provider { kind, .. } => out.error = "provider: $kind",
         ai.Error.Garbled { why } => out.error = "garbled: $why",
         ai.Error.Interrupted => out.error = "interrupted",
-        ai.Error.Setup { .. } | ai.Error.Network { .. } | ai.Error.WrongShape { .. } | ai.Error.Server { .. } | ai.Error.TooManySteps => out.error = "unexpected",
+        ai.Error.Setup { .. } | ai.Error.Network { .. } | ai.Error.WrongShape { .. } | ai.Error.Server { .. } | ai.Error.TimedOut | ai.Error.TooManySteps => out.error = "unexpected",
     }
     out
 }

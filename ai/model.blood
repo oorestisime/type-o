@@ -22,6 +22,9 @@ pub struct Model {
     pub key: std.Redacted<str>
     /// Extra headers sent with each request.
     pub headers: Vec<(str, str)> = []
+    /// The longest to wait for an answer to be complete, in milliseconds, tries included. `run` asks
+    /// for several answers, and each gets this long. `.None` waits as long as the answer keeps coming.
+    pub time_limit_ms: Option<u64> = .None
 }
 
 pub fn anthropic(name: str, key: str) -> Model {
