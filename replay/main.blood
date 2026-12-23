@@ -1,0 +1,127 @@
+/// Replays saved streams through `ai` and prints what came out, one JSON line per file.
+/// `replay DIR` feeds each stream in one piece. `replay --cut DIR` checks that cutting it anywhere
+/// changes nothing.
+namespace replay
+
+@derive(std.Json, Eq)
+priv struct Part {
+    kind: str
+    text: str = ""
+    id: str = ""
+    name: str = ""
+    input: str = ""
+    stop: str = ""
+    usage: Option<Tokens> = .None
+}
+
+@derive(std.Json, Eq)
+priv struct Tokens { input: u64, cache_read: u64, cache_write: u64, output: u64, reasoning: Option<u64> }
+
+@derive(std.Json, Eq)
+priv struct Answer { file: str, parts: Vec<Part> = [], error: str = "" }
+
+/// Joins neighbouring pieces of text, so only the answer counts and not how it was chopped up.
+priv fn add(mut parts: Vec<Part>, move event: ai.Event) {
+    match event {
+        .Text { text } => add_text(mut parts, "text", text),
+        .Reasoning { text } => add_text(mut parts, "reasoning", text),
+        .ToolCall { id, name, input } => {
+            parts.push(Part { kind: "tool-call", id: id.clone(), name: name.clone(), input: input.clone() })
+        },
+        .Skipped { kind } => parts.push(Part { kind: "skipped", name: kind.clone() }),
+        .Done { stop, usage } => {
+            let tokens = Tokens {
+                input: usage.input, cache_read: usage.cache_read, cache_write: usage.cache_write,
+                output: usage.output, reasoning: usage.reasoning,
+            }
+            parts.push(Part { kind: "done", stop: "$stop", usage: .Some(tokens) })
+        },
+    }
+}
+
+priv fn add_text(mut parts: Vec<Part>, kind: str, text: str) {
+    let last = parts.len()
+    if last > 0 && parts[last - 1].kind == kind { parts[last - 1].text.push(text) } else {
+        parts.push(Part { kind: kind.clone(), text: text.clone() })
+    }
+}
+
+/// Reads the pieces in order. `step` is their size, after a first one of `first` bytes.
+priv fn answer(file: str, body: [u8], first: u64, step: u64) -> Answer {
+    let out = Answer { file: file.clone() }
+    let stream = ai.AnthropicStream.new()
+    try {
+        let at: u64 = 0
+        let size = first
+        while at < body.len() {
+            let to = std.num.min(at + size, body.len())
+            stream.feed(body[at..to]) { move event => add(mut out.parts, move event) }?
+            at = to
+            size = step
+        }
+        stream.end()?
+    } catch {
+        ai.Error.Provider { kind, .. } => out.error = "provider: $kind",
+        ai.Error.Garbled { why } => out.error = "garbled: $why",
+        ai.Error.Interrupted => out.error = "interrupted",
+    }
+    out
+}
+
+priv fn body_of(text: str) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    for line in text.split("\n") {
+        if !line.is_empty() { body.push_str("data: $line\n\n") }
+    }
+    body
+}
+
+/// How many ways of cutting the stream change the answer: every single cut, then even pieces.
+priv fn bad_cuts(file: str, body: [u8], whole: Answer) -> (u64, u64) {
+    let bad: u64 = 0
+    let tried: u64 = 0
+    for size in 1..=64 {
+        tried += 1
+        if answer(file, body, size, size) != whole { bad += 1 }
+    }
+    // Long streams repeat themselves, so past this size a sample of the cuts is enough.
+    let stride = body.len() / 20_000 + 1
+    let cut: u64 = 1
+    while cut < body.len() {
+        tried += 1
+        if answer(file, body, cut, body.len()) != whole { bad += 1 }
+        cut += stride
+    }
+    (bad, tried)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let cutting = args.contains("--cut")
+        let dir = args[args.len() - 1].clone()
+        let failed = false
+        try {
+            let names = std.sys.Fs.list(dir)?.map { entry => entry.name.clone() }
+            names.sort()
+            for name in names {
+                if !name.ends_with(".chunks.txt") { continue }
+                let body = body_of(std.sys.Fs.read_text("$dir/$name")?)
+                let whole = answer(name, body.view_of(), body.len(), 1)
+                if cutting {
+                    let (bad, tried) = bad_cuts(name, body.view_of(), whole)
+                    if bad > 0 { failed = true }
+                    std.sys.Stdio.write_out("$bad of $tried cuts changed $name\n")?
+                } else {
+                    std.sys.Stdio.write_out("${std.json.encode(whole)}\n")?
+                }
+            }
+            if failed { 1 } else { 0 }
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("replay: can't read $dir")
+                2
+            }
+        }
+    }
+}

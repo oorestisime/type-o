@@ -1,0 +1,154 @@
+/// Reads the event stream of Anthropic's Messages API. No network here: bytes in, events out.
+namespace ai
+
+/// A tool call whose input is still arriving.
+priv struct OpenTool { id: str, name: str, input: str }
+
+/// One answer being read. Pass it the bytes as they arrive, cut anywhere, then call `end`.
+pub struct AnthropicStream {
+    priv sse: http.SseParser = http.SseParser.new()
+    /// By the index of their content block.
+    priv tools: Map<u64, OpenTool> = Map.new()
+    /// The open message's id.
+    priv message: Option<str> = .None
+    priv stop: Stop = .Other
+    priv usage: Usage = Usage {}
+    /// Input tokens that didn't touch the cache, as Anthropic counts them.
+    priv uncached: u64 = 0
+    priv finished: bool = false
+}
+
+pub fn AnthropicStream.new() -> AnthropicStream { AnthropicStream {} }
+
+pub fn AnthropicStream.feed(mut s: AnthropicStream, bytes: [u8], emit: |move Event|) fails { Error } {
+    let at: u64 = 0
+    loop {
+        let next = try { s.sse.step(bytes, mut at)? } catch { _ => fail .Garbled { why: "not an event stream" } }
+        let .Some(event) = next else { return }
+        // Some proxies end every stream the way OpenAI does.
+        if event.data == "[DONE]" { continue }
+        try { read(mut s, std.json.Cursor.new(std.bytes.of_str(event.data)), emit)? } catch {
+            std.json.Bad { at, .. } => fail .Garbled { why: "unexpected JSON at byte $at of an event" },
+            e => fail e,
+        }
+    }
+}
+
+/// Call when the connection closes. Fails if the answer was cut off.
+pub fn AnthropicStream.end(s: AnthropicStream) fails { Error } {
+    if !s.finished || s.message is .Some(_) { fail .Interrupted }
+}
+
+priv fn read(mut s: AnthropicStream, event: std.json.Cursor, emit: |move Event|) fails { std.json.Bad, Error } {
+    match event.field("type")?.as_str()? {
+        "message_start" => start_message(mut s, event.field("message")?)?,
+        "content_block_start" => {
+            start_block(mut s, event.field("index")?.as_u64()?, event.field("content_block")?, emit)?
+        },
+        "content_block_delta" => {
+            let delta = event.field("delta")?
+            match delta.field("type")?.as_str()? {
+                "text_delta" => send_text(delta.field("text")?.as_str()?, emit),
+                "thinking_delta" => {
+                    let text = delta.field("thinking")?.as_str()?
+                    if !text.is_empty() { emit(.Reasoning { text }) }
+                },
+                "input_json_delta" => {
+                    let more = delta.field("partial_json")?.as_str()?
+                    let _ = s.tools.modify(event.field("index")?.as_u64()?) { mut tool => tool.input.push(more) }
+                },
+                _ => {},
+            }
+        },
+        "content_block_stop" => close_tool(mut s, event.field("index")?.as_u64()?, emit),
+        "message_delta" => {
+            let reason = event.field("delta")?.opt_str("stop_reason")?
+            // At the token limit, Anthropic can leave the last tool open.
+            if reason == .Some("max_tokens") {
+                let open = s.tools.keys()
+                open.sort()
+                for index in open { close_tool(mut s, index, emit) }
+            }
+            s.stop = stop_of(reason ?? "")
+            read_usage(mut s, event.field("usage")?)?
+        },
+        "message_stop" => {
+            s.message = .None
+            s.finished = true
+            s.usage.input = s.uncached + s.usage.cache_read + s.usage.cache_write
+            emit(.Done { stop: s.stop, usage: s.usage })
+        },
+        "error" => {
+            let error = event.field("error")?
+            fail .Provider { kind: error.str_or("type", "error")?, message: error.str_or("message", "")? }
+        },
+        // Pings, and whatever Anthropic adds next: it asks clients to ignore unknown events.
+        _ => {},
+    }
+}
+
+priv fn start_message(mut s: AnthropicStream, message: std.json.Cursor) fails { std.json.Bad, Error } {
+    let id = message.str_or("id", "")?
+    if s.message is .Some(open) {
+        // Some gateways repeat the first event.
+        if open == id { return }
+        fail .Garbled { why: "message $id started inside message $open" }
+    }
+    s.message = .Some(id)
+    s.tools.clear()
+    s.stop = .Other
+    s.usage = Usage {}
+    s.uncached = 0
+    read_usage(mut s, message.field("usage")?)?
+}
+
+priv fn start_block(mut s: AnthropicStream, index: u64, block: std.json.Cursor, emit: |move Event|) fails { std.json.Bad } {
+    match block.field("type")?.as_str()? {
+        "text" => send_text(block.str_or("text", "")?, emit),
+        "thinking" | "redacted_thinking" => {},
+        "tool_use" => {
+            let input = ""
+            // Usually `{}` here, with the real input in the deltas that follow.
+            if block.opt_field("input")? is .Some(whole) {
+                let fields = whole
+                if fields.next_field()? is .Some(_) { input = std.text.from_utf8_slice(whole.raw()?) ?? "" }
+            }
+            let tool = OpenTool { id: block.field("id")?.as_str()?, name: block.field("name")?.as_str()?, input }
+            s.tools.insert(index, tool)
+        },
+        kind => emit(.Skipped { kind: kind.clone() }),
+    }
+}
+
+priv fn close_tool(mut s: AnthropicStream, index: u64, emit: |move Event|) {
+    if s.tools.remove(index) is .Some(tool) {
+        let OpenTool { id, name, input } = tool
+        emit(.ToolCall { id, name, input: if input.is_empty() { "{}" } else { input } })
+    }
+}
+
+priv fn send_text(text: str, emit: |move Event|) {
+    if !text.is_empty() { emit(.Text { text: text.clone() }) }
+}
+
+/// Later counts replace earlier ones; a count that is missing or null keeps its last value.
+priv fn read_usage(mut s: AnthropicStream, usage: std.json.Cursor) fails { std.json.Bad } {
+    s.uncached = usage.opt_u64("input_tokens")? ?? s.uncached
+    s.usage.cache_read = usage.opt_u64("cache_read_input_tokens")? ?? s.usage.cache_read
+    s.usage.cache_write = usage.opt_u64("cache_creation_input_tokens")? ?? s.usage.cache_write
+    s.usage.output = usage.opt_u64("output_tokens")? ?? s.usage.output
+    if usage.opt_field("output_tokens_details")? is .Some(details) {
+        if details.kind()? == .Object { s.usage.reasoning = details.opt_u64("thinking_tokens")? }
+    }
+}
+
+priv fn stop_of(reason: str) -> Stop {
+    match reason {
+        "end_turn" | "stop_sequence" | "pause_turn" => .End,
+        "tool_use" => .ToolCalls,
+        "max_tokens" | "model_context_window_exceeded" => .Length,
+        "refusal" => .Refused,
+        "schema_enforcement_failed" => .Failed,
+        _ => .Other,
+    }
+}

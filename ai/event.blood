@@ -1,0 +1,43 @@
+/// What a model sends back, the same for every provider.
+namespace ai
+
+/// One piece of an answer, in the order the model wrote it.
+@derive(Eq, Show)
+pub enum Event {
+    /// More of the answer's text.
+    Text { text: str },
+    /// More of the model's thinking.
+    Reasoning { text: str },
+    /// A tool the model wants run. `input` is JSON text, sent once it is complete. It can be cut
+    /// short when the answer stops with `.Length`.
+    ToolCall { id: str, name: str, input: str },
+    /// Something this library doesn't read yet, by the provider's name for it.
+    Skipped { kind: str },
+    /// The answer is complete.
+    Done { stop: Stop, usage: Usage },
+}
+
+/// Why the model stopped.
+@derive(Copy, Eq, Show)
+pub enum Stop { End, ToolCalls, Length, Refused, Failed, Other }
+
+/// Tokens used. `input` includes the cached ones.
+@derive(Copy, Eq, Show)
+pub struct Usage {
+    pub input: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_write: u64 = 0
+    pub output: u64 = 0
+    /// The part of `output` spent thinking, if the provider says.
+    pub reasoning: Option<u64> = .None
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// The provider reported an error, such as `overloaded_error`.
+    Provider { kind: str, message: str },
+    /// The stream isn't what the provider documents.
+    Garbled { why: str },
+    /// The stream ended before the answer did.
+    Interrupted,
+}

@@ -1,0 +1,7 @@
+/// Replays saved streams through `ai`, for comparing with the AI SDK.
+Package {
+    name: "replay"
+    version: "0.0.1"
+    entry: "replay.main"
+    deps: [Dep { name: "ai", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

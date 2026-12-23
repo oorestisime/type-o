@@ -1,0 +1,8 @@
+/// Calls AI models: one interface over different providers.
+Package {
+    name: "ai"
+    version: "0.0.1"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
