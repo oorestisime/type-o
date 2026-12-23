@@ -6,7 +6,7 @@ Type O is the universal donor: the blood type that works with everyone. This is 
 AI models from Blood, with one interface over different providers.
 
 > **Status: early.** Claude, GPT and a small Qwen3 running on our own computer have each held a real
-> conversation through it, with tool calls and typed answers. xAI and OpenCode have only been reached with
+> conversation through it, with tool calls and typed answers. Claude and GPT have also read pictures. xAI and OpenCode have only been reached with
 > a made-up key, which they correctly refused. xAI is also checked against the AI SDK; OpenCode uses the
 > same format as OpenAI but has no check of its own.
 >
@@ -22,7 +22,7 @@ packages underneath reach the network and read your system's certificates.
     deps: [
         Dep {
             name: "ai"
-            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "8ae390e99aaa53fc6a91bb1906eec3d841a7be55", path: "ai" }
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "e24420741d410f316a4ac48ed73b49f8969236b2", path: "ai" }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
@@ -88,6 +88,19 @@ It works for structs, enums without fields, lists and plain values. The provider
 type, including `null` for an optional field. If the model refuses, is cut short or breaks a number limit,
 you get an `ai.Error.WrongShape` with what it said.
 
+### Pictures
+
+Show the model a PNG, JPEG, GIF or WebP. It works with typed answers too, so a photo of a receipt can
+become your own `Receipt`:
+
+```blood
+chat.user_with("What did I spend?", [ai.Image.file("receipt.jpg")?])
+let receipt = chat.ask<Receipt>(model)?
+```
+
+Use `ai.Image.new(bytes)` for one you already have in memory. Pictures are sent as they are, so shrink
+big ones first: providers have size limits.
+
 There's a complete program in [`example`](example/main.blood).
 
 ### Providers
@@ -134,7 +147,7 @@ test "it says no" {
 
 ## Not there yet
 
-Images and files, a thinking-effort setting, Anthropic's prompt caching, and tools that
+PDFs and other files, pictures in a tool's result, a thinking-effort setting, Anthropic's prompt caching, and tools that
 run on the provider's side. An agent framework and UI components aren't planned.
 
 ## How it's tested
@@ -157,8 +170,8 @@ those as `Skipped` instead of dropping them silently.
 Networks cut streams anywhere, so each one is also replayed in pieces: 841,392 different cuts, and none
 changed an answer.
 
-**Sending.** The AI SDK and Type O hold the same conversation with a local server, with a tool call and a
-typed answer, and we compare the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
+**Sending.** The AI SDK and Type O hold the same conversation with a local server, with a picture, a tool
+call and a typed answer, and we compare the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
 
 To run it all yourself, with Blood 0.0.19 and Node:
 
