@@ -46,3 +46,10 @@ test "an error in the middle, and an answer that never finished" {
         .None } catch { e => .Some(e) }
     assert cut == .Some(.Interrupted)
 }
+
+test "OpenAI has its own name for the length limit" {
+    let chat = Chat.new("")
+    chat.max_tokens = .Some(9)
+    assert request_body(Model.at(.Completions, "https://api.openai.com/v1", "m", ""), chat).contains("\"max_completion_tokens\":9")
+    assert request_body(Model.at(.Completions, "https://openrouter.ai/api/v1", "m", ""), chat).contains("\"max_tokens\":9")
+}

@@ -152,7 +152,11 @@ priv fn completions_body(model: Model, chat: Chat) -> str {
         // Without this, most servers don't count tokens for a stream.
         "\"stream_options\":{\"include_usage\":true}",
     ]
-    if chat.max_tokens is .Some(max) { fields.push("\"max_tokens\":$max") }
+    if chat.max_tokens is .Some(max) {
+        // OpenAI renamed this and refuses the old name; those who copied the format kept it.
+        let name = if model.base.starts_with("https://api.openai.com/") { "max_completion_tokens" } else { "max_tokens" }
+        fields.push("\"$name\":$max")
+    }
     if !chat.tools.is_empty() {
         let tools: Vec<str> = []
         for t in chat.tools {
