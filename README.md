@@ -8,9 +8,10 @@ Type O is the universal donor: the blood type that works with everyone. This is 
 AI models from Blood, with one interface over different providers.
 
 > **Status: early.** Claude, GPT and a small Qwen3 running on our own computer have each held a real
-> conversation through it, with tool calls and typed answers. Claude and GPT have also read pictures and PDFs. xAI and OpenCode have only been reached with
-> a made-up key, which they correctly refused. xAI is also checked against the AI SDK; OpenCode uses the
-> same format as OpenAI but has no check of its own.
+> conversation through it, with tool calls and typed answers. Claude and GPT have also read pictures and
+> PDFs and searched the web. xAI and OpenCode have only been reached with a made-up key, which they
+> correctly refused. xAI is also checked against the AI SDK; OpenCode uses the same format as OpenAI but
+> has no check of its own.
 >
 > **Blood's encryption (TLS) is pre-alpha and unaudited**, by its own description, and your API key
 > travels over it. Use a key with a low spending limit.
@@ -24,7 +25,7 @@ packages underneath reach the network and read your system's certificates.
     deps: [
         Dep {
             name: "ai"
-            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "e332c429499719830dd272250574bdd1d09226b4", path: "ai" }
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "d04b4a21541327751c010e029326e7089b8c7fee", path: "ai" }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
@@ -113,6 +114,21 @@ let seen = chat.run_with<Tool>(model) { move tool =>
 }?
 ```
 
+### Web search
+
+Claude, GPT and Grok can search the web themselves. Turn it on, and the answer lists the pages it cites:
+
+```blood
+chat.web_search = true
+chat.user("What's the newest Rust release?")
+let found = chat.send(model) { _ => {} }?
+for page in found.sources { std.sys.Stdio.write_out("${page.title} ${page.url}\n")? }
+```
+
+`ask` can search too, so a question about today can go straight into your own type. The exception is after
+`run`: while the chat has your own tools, search with `run` and then `ask`. The provider charges for each
+search. The Chat Completions format doesn't have it.
+
 ### Cost and effort
 
 `chat.effort = .Some(.Low)` makes the model think less, for quicker and cheaper answers. It goes up to
@@ -169,31 +185,31 @@ test "it says no" {
 
 ## Not there yet
 
-Tools that run on the provider's side, such as web search, and files other than pictures and PDFs. An
-agent framework and UI components aren't planned.
+Other tools that run on the provider's side, such as code execution, and files other than pictures and
+PDFs. An agent framework and UI components aren't planned.
 
 ## How it's tested
 
 Vercel's [AI SDK](https://github.com/vercel/ai) is the answer key.
 
 **Reading.** Its repository includes saved provider streams. We replay them through the AI SDK and through
-Type O, then compare the text, reasoning, tool calls, token counts, stop reasons and signatures.
+Type O, then compare the text, reasoning, tool calls, token counts, stop reasons, signatures and cited pages.
 
 | Provider | Same answer | Different | Not supported yet |
 |---|---|---|---|
-| Anthropic | 13 | 0 | 20 |
-| OpenAI | 12 | 0 | 23 |
-| xAI | 3 | 0 | 4 |
+| Anthropic | 14 | 0 | 19 |
+| OpenAI | 13 | 0 | 22 |
+| xAI | 4 | 0 | 3 |
 | Chat Completions | 8 | 0 | 0 |
 
-"Not supported yet" is mostly tools that run on the provider's side, such as web search. Type O reports
+"Not supported yet" is mostly other tools that run on the provider's side, such as code execution. Type O reports
 those as `Skipped` instead of dropping them silently.
 
 Networks cut streams anywhere, so each one is also replayed in pieces: 841,392 different cuts, and none
 changed an answer.
 
 **Sending.** The AI SDK and Type O hold the same conversation with a local server, with a picture, a PDF,
-a tool call and a typed answer, and we compare the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
+a tool call, a web search and a typed answer, and we compare the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
 
 To run it all yourself, with Blood 0.0.19 and Node:
 
