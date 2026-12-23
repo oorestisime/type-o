@@ -110,17 +110,19 @@ const typeO = provider => new Promise(done => {
   child.stderr.on('data', d => (out += d))
   child.on('close', () => done(out.trim()))
 })
+const picture = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 0x1a, 10, 0xff, 0xfe, 0, 0x3e, 0x3f])
+const question = { role: 'user', content: [{ type: 'file', mediaType: 'image/png', data: picture }, { type: 'text', text: 'Umbrella in Αθήνα?\n☂' }] }
 const theirs = model => async () => {
   const options = { store: false, include: ['reasoning.encrypted_content'] }
   const tools = { Weather: tool({ description: 'Get the weather for a city.', inputSchema: z.object({ city: z.string(), days: z.number().int().min(0).optional() }), execute: async ({ city }) => `sunny in ${city}` }) }
   const result = streamText({
-    model, instructions: 'Be "brief".', prompt: 'Umbrella in Αθήνα?\n☂', stopWhen: stepCountIs(5), providerOptions: { openai: options, xai: { store: false } }, tools,
+    model, instructions: 'Be "brief".', messages: [question], stopWhen: stepCountIs(5), providerOptions: { openai: options, xai: { store: false } }, tools,
   })
   const said = await result.text
   const messages = (await result.steps).flatMap(step => step.response.messages)
   const typed = streamText({
     model, instructions: 'Be "brief".', providerOptions: { openai: options, xai: { store: false } }, tools, toolChoice: 'none',
-    messages: [{ role: 'user', content: 'Umbrella in Αθήνα?\n☂' }, ...messages, { role: 'user', content: 'As a forecast?' }],
+    messages: [question, ...messages, { role: 'user', content: 'As a forecast?' }],
     output: Output.object({ schema: z.object({ city: z.string().describe("The city's name in English."), sky: z.enum(['Sunny', 'Rainy']), warning: z.string().nullable(), tips: z.array(z.string()) }) }),
   })
   return { said, forecast: await typed.output }

@@ -1,0 +1,13 @@
+namespace ai
+
+test "a picture is known by its bytes" {
+    assert "${Image.new(b"\x89PNG\r\n\x1a\n12345")?}" == "Image(image/png, 13 bytes)"
+    assert Image.new(b"\xff\xd8\xff\xe0")?.kind == "image/jpeg"
+    assert Image.new(b"GIF89a")?.kind == "image/gif"
+    assert Image.new(b"RIFF\x00\x00\x00\x00WEBPVP8 ")?.kind == "image/webp"
+    for bad in ["", "GIF", "<svg/>", "RIFF....WAVE"] {
+        let made = try { let _ = Image.new(std.bytes.of_str(bad))?
+            true } catch { ai.Error.Setup { .. } => false, _ => true }
+        assert !made
+    }
+}

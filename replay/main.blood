@@ -147,8 +147,8 @@ priv fn call(provider: str, url: str) -> str needs { ai.Models } {
     }
     model.base = url.clone()
     let chat = ai.Chat.new("Be \"brief\".")
-    chat.user("Umbrella in Αθήνα?\n☂")
     try {
+        chat.user_with("Umbrella in Αθήνα?\n☂", [ai.Image.new(b"\x89PNG\r\n\x1a\n\xff\xfe\x00>?")?])
         let answer = chat.run<Tool>(model) { move tool =>
             match tool { .Weather { city, .. } => "sunny in $city" }
         }?

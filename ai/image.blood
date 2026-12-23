@@ -1,0 +1,41 @@
+/// Pictures to show a model.
+namespace ai
+
+/// A PNG, JPEG, GIF or WebP picture. Providers set their own size limits; Type O doesn't shrink it.
+@derive(Eq)
+pub struct Image {
+    priv kind: str
+    /// Base64, as every provider takes it.
+    priv data: str
+}
+
+/// Says what it is, not every byte of it.
+impl Show for Image {
+    fn show(x: Self, mut s: str) {
+        let padding: u64 = if x.data.ends_with("==") { 2 } else if x.data.ends_with("=") { 1 } else { 0 }
+        s.push("Image(${x.kind}, ${x.data.len() / 4 * 3 - padding} bytes)")
+    }
+}
+
+pub fn Image.new(bytes: [u8]) -> Image fails { Error } {
+    // The bytes say what it is. A file's name can be wrong, and providers refuse a picture that is
+    // called something else.
+    let kind = if starts_at(bytes, 0, b"\x89PNG\r\n\x1a\n") { "image/png" }
+        else if starts_at(bytes, 0, b"\xff\xd8\xff") { "image/jpeg" }
+        else if starts_at(bytes, 0, b"GIF8") { "image/gif" }
+        else if starts_at(bytes, 0, b"RIFF") && starts_at(bytes, 8, b"WEBP") { "image/webp" }
+        else { fail .Setup { why: "that isn't a PNG, JPEG, GIF or WebP picture" } }
+    Image { kind, data: std.enc.base64_str(bytes, .Standard) }
+}
+
+/// Reads a picture from a file.
+pub fn Image.file(path: str) -> Image needs { std.sys.Fs } fails { Error } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { e => fail .Setup { why: "can't read $e" } }
+    try { Image.new(bytes)? } catch { _ => fail .Setup { why: "$path isn't a PNG, JPEG, GIF or WebP picture" } }
+}
+
+priv fn starts_at(bytes: [u8], at: u64, mark: [u8]) -> bool {
+    if bytes.len() < at + mark.len() { return false }
+    for i in 0..mark.len() { if bytes[at + i] != mark[i] { return false } }
+    true
+}

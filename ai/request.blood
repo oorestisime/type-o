@@ -16,7 +16,14 @@ priv fn messages_body(model: Model, chat: Chat) -> str {
     let messages: Vec<str> = []
     for message in chat.messages {
         messages.push(match message {
-            .User { text } => "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${quoted(text)}}]}",
+            .User { text, images } => {
+                // Claude does best with pictures before the question about them.
+                let blocks = images.map { i =>
+                    "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"${i.kind}\",\"data\":\"${i.data}\"}}"
+                }
+                blocks.push("{\"type\":\"text\",\"text\":${quoted(text)}}")
+                "{\"role\":\"user\",\"content\":${list(blocks)}}"
+            },
             .Assistant { parts } => {
                 let blocks: Vec<str> = []
                 for part in parts {
@@ -70,8 +77,10 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
     if !chat.system.is_empty() { items.push("{\"role\":\"system\",\"content\":${quoted(chat.system)}}") }
     for message in chat.messages {
         match message {
-            .User { text } => {
-                items.push("{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":${quoted(text)}}]}")
+            .User { text, images } => {
+                let blocks = images.map { i => "{\"type\":\"input_image\",\"image_url\":\"${data_url(i)}\"}" }
+                blocks.push("{\"type\":\"input_text\",\"text\":${quoted(text)}}")
+                items.push("{\"role\":\"user\",\"content\":${list(blocks)}}")
             },
             .Assistant { parts } => for part in parts {
                 match part {
@@ -117,7 +126,14 @@ priv fn completions_body(model: Model, chat: Chat) -> str {
     if !chat.system.is_empty() { messages.push("{\"role\":\"system\",\"content\":${quoted(chat.system)}}") }
     for message in chat.messages {
         match message {
-            .User { text } => messages.push("{\"role\":\"user\",\"content\":${quoted(text)}}"),
+            // Servers that only know text may not take a list.
+            .User { text, images } => if images.is_empty() {
+                messages.push("{\"role\":\"user\",\"content\":${quoted(text)}}")
+            } else {
+                let blocks = images.map { i => "{\"type\":\"image_url\",\"image_url\":{\"url\":\"${data_url(i)}\"}}" }
+                blocks.push("{\"type\":\"text\",\"text\":${quoted(text)}}")
+                messages.push("{\"role\":\"user\",\"content\":${list(blocks)}}")
+            },
             .Assistant { parts } => {
                 let said = ""
                 let calls: Vec<str> = []
@@ -170,6 +186,8 @@ priv fn completions_body(model: Model, chat: Chat) -> str {
     }
     "{${std.text.join(fields, ",")}}"
 }
+
+priv fn data_url(image: Image) -> str { "data:${image.kind};base64,${image.data}" }
 
 priv fn quoted(text: str) -> str { std.json.encode(text) }
 

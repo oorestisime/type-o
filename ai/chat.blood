@@ -18,7 +18,7 @@ pub struct Chat {
 
 @derive(Eq, Show)
 pub enum Message {
-    User { text: str },
+    User { text: str, images: Vec<Image> },
     Assistant { parts: Vec<Part> },
     /// What the tools said, one result for each call in the message before.
     Tools { results: Vec<ToolResult> },
@@ -47,7 +47,12 @@ pub struct Answer {
 
 pub fn Chat.new(system: str) -> Chat { Chat { system: system.clone() } }
 
-pub fn Chat.user(mut chat: Chat, text: str) { chat.messages.push(.User { text: text.clone() }) }
+pub fn Chat.user(mut chat: Chat, text: str) { chat.messages.push(.User { text: text.clone(), images: [] }) }
+
+/// Says something and shows pictures with it.
+pub fn Chat.user_with(mut chat: Chat, text: str, move images: Vec<Image>) {
+    chat.messages.push(.User { text: text.clone(), images })
+}
 
 /// Asks for one answer, passing on each piece as it arrives, and adds it to the conversation. If it
 /// fails, the conversation is left as it was.
