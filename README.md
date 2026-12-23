@@ -5,11 +5,10 @@
 Type O is the universal donor: the blood type that works with everyone. This is a library for calling
 AI models from Blood, with one interface over different providers.
 
-> **Status: early.** Two models have held a real conversation through it, with a tool call and a typed
-> answer: Claude, and Qwen3 running on our own computer in llama.cpp, in both of OpenAI's formats.
-> OpenAI, xAI and OpenCode themselves have only been reached with a made-up key, which they correctly
-> refused. OpenAI and xAI are also checked against the AI SDK; OpenCode uses the same format as OpenAI but
-> has no check of its own.
+> **Status: early.** Claude, GPT and a small Qwen3 running on our own computer have each held a real
+> conversation through it, with tool calls and typed answers. xAI and OpenCode have only been reached with
+> a made-up key, which they correctly refused. xAI is also checked against the AI SDK; OpenCode uses the
+> same format as OpenAI but has no check of its own.
 >
 > **Blood's encryption (TLS) is pre-alpha and unaudited**, by its own description, and your API key
 > travels over it. Use a key with a low spending limit.
@@ -23,7 +22,7 @@ packages underneath reach the network and read your system's certificates.
     deps: [
         Dep {
             name: "ai"
-            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "8c948f755c8640cd3938ea02c4a1f27968038862", path: "ai" }
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "8ae390e99aaa53fc6a91bb1906eec3d841a7be55", path: "ai" }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
@@ -112,6 +111,8 @@ let local = ai.Model.at(.Completions, "http://localhost:8080/v1", "qwen3", "")
 Groq is at `https://api.groq.com/openai/v1`, Mistral at `https://api.mistral.ai/v1` and DeepSeek at
 `https://api.deepseek.com/v1`. We haven't tried these with a real key. Some servers ignore the format
 `ask` requests. If the answer then doesn't fit your type, you get `WrongShape`, not a value of the wrong type.
+
+For OpenAI's own models, use `ai.openai`: some of them refuse tools in the older format.
 
 OpenCode [means Go for coding agents](https://opencode.ai/docs/console/go/#where-can-i-use-it) and asks
 each one to send its own name, so `app` is required. Wait for the Blood release after 0.0.19 before using
