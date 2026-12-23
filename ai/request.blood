@@ -9,6 +9,7 @@ pub fn request_body(model: Model, chat: Chat) -> str {
         .Messages => messages_body(model, chat),
         .Responses => responses_body(model, chat),
         .Completions => completions_body(model, chat),
+        .Interactions => interactions_body(model, chat),
     }
 }
 
@@ -100,7 +101,7 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
                     .Sealed { block } => {
                         let kind = sealed_kind(block)
                         // xAI's searches have no `action`, and it doesn't want them back.
-                        if kind == "reasoning" || kind == "web_search_call" && block.contains("\"action\"") { items.push(block.clone()) }
+                        if kind == "reasoning" || (kind == "web_search_call" || kind == "openrouter:web_search") && block.contains("\"action\"") { items.push(block.clone()) }
                     },
                     .ToolCall { id, name, input } => {
                         items.push("{\"type\":\"function_call\",\"call_id\":${quoted(id)},\"name\":${quoted(name)},\"arguments\":${quoted(input)}}")
@@ -146,7 +147,12 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
 
 priv fn completions_body(model: Model, chat: Chat) -> str {
     let messages: Vec<str> = []
-    if !chat.system.is_empty() { messages.push("{\"role\":\"system\",\"content\":${quoted(chat.system)}}") }
+    let system = chat.system.clone()
+    if chat.answer_schema is .Some(schema) && !model.knows_schemas {
+        if !system.is_empty() { system.push("\n\n") }
+        system.push("Answer with a JSON object and nothing else. It has to follow this JSON Schema:\n$schema")
+    }
+    if !system.is_empty() { messages.push("{\"role\":\"system\",\"content\":${quoted(system)}}") }
     for message in chat.messages {
         match message {
             // Servers that only know text may not take a list.
@@ -167,7 +173,7 @@ priv fn completions_body(model: Model, chat: Chat) -> str {
                         .Sealed { block } => {
                             let kind = sealed_kind(block)
                             if kind == "chat_reasoning_content" || kind == "chat_reasoning" {
-                                thinking = ",\"${kind.strip_prefix("chat_") ?? kind}\":${quoted(sealed_text(block))}"
+                                thinking = ",\"${kind.strip_prefix("chat_") ?? kind}\":${quoted(sealed_field(block, "text"))}"
                             }
                         },
                         .ToolCall { id, name, input } => {
@@ -206,16 +212,89 @@ priv fn completions_body(model: Model, chat: Chat) -> str {
         fields.push("\"$name\":$max")
     }
     if chat.effort is .Some(effort) { fields.push("\"reasoning_effort\":\"${effort_name(effort)}\"") }
-    if !chat.tools.is_empty() {
+    // Those who don't know schemas may not know `tool_choice` either.
+    if !chat.tools.is_empty() && (model.knows_schemas || chat.answer_schema is .None) {
         let tools: Vec<str> = []
         for t in chat.tools {
             tools.push("{\"type\":\"function\",\"function\":{\"name\":${quoted(t.name)}${described(t)},\"parameters\":${t.schema}}}")
         }
         fields.push("\"tools\":${list(tools)}")
     }
-    if chat.answer_schema is .Some(schema) {
+    if chat.answer_schema is .Some(schema) && !model.knows_schemas {
+        fields.push("\"response_format\":{\"type\":\"json_object\"}")
+    } else if chat.answer_schema is .Some(schema) {
         fields.push("\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"response\",\"strict\":true,\"schema\":$schema}}")
         if !chat.tools.is_empty() { fields.push("\"tool_choice\":\"none\"") }
+    }
+    "{${std.text.join(fields, ",")}}"
+}
+
+priv fn interactions_body(model: Model, chat: Chat) -> str {
+    let steps: Vec<str> = []
+    // A tool's answer has to repeat the tool's name.
+    let names: Map<str, str> = Map.new()
+    for message in chat.messages {
+        match message {
+            .User { text, files } => {
+                let blocks = files.map { f => interactions_file(f) }
+                blocks.push("{\"type\":\"text\",\"text\":${quoted(text)}}")
+                steps.push("{\"type\":\"user_input\",\"content\":${list(blocks)}}")
+            },
+            .Assistant { parts } => {
+                let signature = ""
+                for part in parts {
+                    match part {
+                        .Text { text } => steps.push("{\"type\":\"model_output\",\"content\":[{\"type\":\"text\",\"text\":${quoted(text)}}]}"),
+                        .Sealed { block } => {
+                            let kind = sealed_kind(block)
+                            if kind == CALL_SIGNATURE { signature = sealed_field(block, "signature") }
+                            else if kind == "thought" || kind.starts_with("google_search_") || kind.starts_with("processing_") { steps.push(block.clone()) }
+                        },
+                        .ToolCall { id, name, input } => {
+                            names.insert(id.clone(), name.clone())
+                            let input = if is_object(input) { input } else { "{}" }
+                            let signed = if signature.is_empty() { "" } else { ",\"signature\":${quoted(signature)}" }
+                            signature = ""
+                            steps.push("{\"type\":\"function_call\",\"id\":${quoted(id)},\"name\":${quoted(name)},\"arguments\":$input$signed}")
+                        },
+                    }
+                }
+            },
+            .Tools { results } => for r in results {
+                let failed = if r.failed { ",\"is_error\":true" } else { "" }
+                let result = if r.files.is_empty() { quoted(r.output) } else {
+                    let shown: Vec<str> = []
+                    if !r.output.is_empty() { shown.push("{\"type\":\"text\",\"text\":${quoted(r.output)}}") }
+                    for f in r.files { shown.push(interactions_file(f)) }
+                    list(shown)
+                }
+                steps.push("{\"type\":\"function_result\",\"call_id\":${quoted(r.id)},\"name\":${quoted(names.get(r.id) ?? "")},\"result\":$result$failed}")
+            },
+        }
+    }
+    let fields: Vec<str> = [
+        "\"model\":${quoted(model.name)}",
+        "\"input\":${list(steps)}",
+        // Google keeps no copy, so each request holds the whole conversation.
+        "\"store\":false",
+        "\"stream\":true",
+    ]
+    if !chat.system.is_empty() { fields.push("\"system_instruction\":${quoted(chat.system)}") }
+    let settings: Vec<str> = []
+    if chat.max_tokens is .Some(max) { settings.push("\"max_output_tokens\":$max") }
+    if chat.effort is .Some(effort) { settings.push("\"thinking_level\":\"${effort_name(effort)}\"") }
+    if !settings.is_empty() { fields.push("\"generation_config\":{${std.text.join(settings, ",")}}") }
+    // There's no way to list tools and forbid them, so a typed answer leaves them out.
+    if chat.answer_schema is .None || chat.tools.is_empty() {
+        let tools: Vec<str> = []
+        for t in chat.tools {
+            tools.push("{\"type\":\"function\",\"name\":${quoted(t.name)},\"description\":${quoted(t.about)},\"parameters\":${t.schema}}")
+        }
+        if chat.web_search { tools.push("{\"type\":\"google_search\"}") }
+        if !tools.is_empty() { fields.push("\"tools\":${list(tools)}") }
+    }
+    if chat.answer_schema is .Some(schema) {
+        fields.push("\"response_format\":[{\"type\":\"text\",\"mime_type\":\"application/json\",\"schema\":$schema}]")
     }
     "{${std.text.join(fields, ",")}}"
 }
@@ -233,6 +312,10 @@ priv fn responses_file(file: Attachment) -> str {
 priv fn completions_file(file: Attachment) -> str {
     if is_pdf(file) { "{\"type\":\"file\",\"file\":{\"filename\":${quoted(file.name)},\"file_data\":\"${data_url(file)}\"}}" }
     else { "{\"type\":\"image_url\",\"image_url\":{\"url\":\"${data_url(file)}\"}}" }
+}
+
+priv fn interactions_file(file: Attachment) -> str {
+    "{\"type\":\"${if is_pdf(file) { "document" } else { "image" }}\",\"data\":\"${file.data}\",\"mime_type\":\"${file.kind}\"}"
 }
 
 priv fn is_pdf(file: Attachment) -> bool { file.kind == "application/pdf" }
@@ -256,8 +339,8 @@ priv fn sealed_kind(block: str) -> str {
     try { string_at(std.json.Cursor.new(std.bytes.of_str(block)), "type")? } catch { std.json.Bad { .. } => "unknown" }
 }
 
-priv fn sealed_text(block: str) -> str {
-    try { string_at(std.json.Cursor.new(std.bytes.of_str(block)), "text")? } catch { std.json.Bad { .. } => "" }
+priv fn sealed_field(block: str, name: str) -> str {
+    try { string_at(std.json.Cursor.new(std.bytes.of_str(block)), name)? } catch { std.json.Bad { .. } => "" }
 }
 
 priv fn is_object(text: str) -> bool {

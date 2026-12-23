@@ -1,0 +1,153 @@
+/// Reads the event stream of Google's Interactions API, which serves Gemini.
+namespace ai
+
+/// A step of the answer that is still arriving: thinking, a tool call, or a search and what it found.
+priv struct OpenStep {
+    kind: str
+    id: str
+    name: str
+    /// The thinking, or a tool's input.
+    text: str = ""
+    signature: str = ""
+    /// What a search looked for or found, as JSON.
+    found: str = ""
+}
+
+pub struct Interactions {
+    priv steps: Map<u64, OpenStep> = Map.new()
+    priv called: bool = false
+    priv finished: bool = false
+}
+
+impl Format for Interactions {
+    fn start() -> Self { Interactions {} }
+    fn end(mut f: Self, _emit: |move Event|) fails { Error } { if !f.finished { fail .Interrupted } }
+    fn read(mut f: Self, event: std.json.Cursor, emit: |move Event|) fails { std.json.Bad, Error } {
+        match event.field("event_type")?.as_str()? {
+            "step.start" => {
+                let step = event.field("step")?
+                let kind = step.field("type")?.as_str()?
+                match kind {
+                    // The first words can come here already.
+                    "model_output" => if step.opt_field("content")? is .Some(content) {
+                        if content.kind()? == .Array {
+                            while content.next_elem()? is .Some(piece) { send_text(string_at(piece, "text")?, emit) }
+                        }
+                    },
+                    "thought" | "function_call" | "google_search_call" | "google_search_result" | "processing_call" | "processing_result" => {
+                        let open = OpenStep { kind, id: string_at(step, id_name(kind))?, name: string_at(step, "name")? }
+                        if step.opt_field("summary")? is .Some(summary) {
+                            if summary.kind()? == .Array {
+                                while summary.next_elem()? is .Some(piece) { add_thought(mut open, piece, emit)? }
+                            }
+                        }
+                        update_step(mut open, step)?
+                        f.steps.insert(event.field("index")?.as_u64()?, open)
+                    },
+                    _ => emit(.Skipped { kind }),
+                }
+            },
+            "step.delta" => {
+                let delta = event.field("delta")?
+                match delta.field("type")?.as_str()? {
+                    "text" => send_text(string_at(delta, "text")?, emit),
+                    "text_annotation" | "text_annotation_delta" => {
+                        let citations = delta.field("annotations")?
+                        while citations.next_elem()? is .Some(citation) {
+                            if string_at(citation, "type")? == "url_citation" { send_source(citation, emit)? }
+                        }
+                    },
+                    "image" | "video" | "audio" => emit(.Skipped { kind: delta.field("type")?.as_str()? }),
+                    kind => {
+                        let index = event.field("index")?.as_u64()?
+                        let .Some(open) = f.steps.remove(index) else { return }
+                        if kind == "arguments_delta" { open.text.push(string_at(delta, "arguments")?) }
+                        if kind == "thought_summary" { add_thought(mut open, delta.field("content")?, emit)? }
+                        update_step(mut open, delta)?
+                        f.steps.insert(index, open)
+                    },
+                }
+            },
+            "step.stop" => if f.steps.remove(event.field("index")?.as_u64()?) is .Some(step) { close_step(mut f, step, emit)? },
+            "interaction.completed" => {
+                let interaction = event.field("interaction")?
+                f.finished = true
+                emit(.Done {
+                    stop: match string_at(interaction, "status")? {
+                        // Google can say `completed` even when it called a tool.
+                        "completed" => if f.called { .ToolCalls } else { .End },
+                        "requires_action" => .ToolCalls,
+                        "incomplete" => .Length,
+                        "failed" => .Failed,
+                        _ => .Other,
+                    },
+                    usage: read_interactions_usage(interaction)?,
+                })
+            },
+            "error" => fail provider_error(object(event, "error")? ?? event)?,
+            // Progress notices, and whatever is added next.
+            _ => {},
+        }
+    }
+}
+
+/// A result names the call it belongs to; everything else has an id of its own.
+priv fn id_name(kind: str) -> str { if kind.ends_with("_result") { "call_id" } else { "id" } }
+
+priv fn add_thought(mut step: OpenStep, piece: std.json.Cursor, emit: |move Event|) fails { std.json.Bad } {
+    let text = string_at(piece, "text")?
+    step.text.push(text)
+    send_reasoning(text, emit)
+}
+
+/// Any part of a step can come at its start or later. Google fills in what it doesn't know yet with
+/// empty text.
+priv fn update_step(mut step: OpenStep, from: std.json.Cursor) fails { std.json.Bad } {
+    let id = string_at(from, id_name(step.kind))?
+    if !id.is_empty() { step.id = id }
+    let signature = string_at(from, "signature")?
+    if !signature.is_empty() { step.signature = signature }
+    let field = if step.kind == "google_search_result" { "result" } else { "arguments" }
+    if step.kind.starts_with("google_search") && from.opt_field(field)? is .Some(found) { step.found = raw_json(found)? }
+}
+
+/// Sends a finished step. Google wants each one back as it was, signature included.
+priv fn close_step(mut f: Interactions, step: OpenStep, emit: |move Event|) fails { std.json.Bad } {
+    let signed = if step.signature.is_empty() { "" } else { ",\"signature\":${std.json.encode(step.signature)}" }
+    let id = "\"${id_name(step.kind)}\":${std.json.encode(step.id)}"
+    match step.kind {
+        "thought" => {
+            let summary = if step.text.is_empty() { "" } else { ",\"summary\":[{\"type\":\"text\",\"text\":${std.json.encode(step.text)}}]" }
+            emit(.Sealed { block: "{\"type\":\"thought\"$signed$summary}" })
+        },
+        "function_call" => {
+            f.called = true
+            if !signed.is_empty() { emit(.Sealed { block: "{\"type\":\"$CALL_SIGNATURE\",$id$signed}" }) }
+            emit(.ToolCall { id: step.id.clone(), name: step.name.clone(), input: if step.text.is_empty() { "{}" } else { step.text.clone() } })
+        },
+        "google_search_call" => {
+            let input = if is_object(step.found) { step.found } else { "{}" }
+            send_search(std.json.Cursor.new(std.bytes.of_str(input)), emit)?
+            emit(.Sealed { block: "{\"type\":\"google_search_call\",$id,\"arguments\":$input$signed}" })
+        },
+        "google_search_result" => {
+            let result = if step.found.is_empty() { "" } else { ",\"result\":${step.found}" }
+            emit(.Sealed { block: "{\"type\":\"google_search_result\",$id$result$signed}" })
+        },
+        kind => emit(.Sealed { block: "{\"type\":\"$kind\",$id$signed}" }),
+    }
+}
+
+/// Our own name for a tool call's signature, kept just before the call it belongs to.
+priv const CALL_SIGNATURE: str = "call_signature"
+
+priv fn read_interactions_usage(interaction: std.json.Cursor) -> Usage fails { std.json.Bad } {
+    let out = Usage {}
+    let .Some(usage) = object(interaction, "usage")? else { return out }
+    out.input = usage.opt_u64("total_input_tokens")? ?? 0
+    out.cache_read = usage.opt_u64("total_cached_tokens")? ?? 0
+    out.reasoning = usage.opt_u64("total_thought_tokens")?
+    // Google counts thinking apart from the answer.
+    out.output = (usage.opt_u64("total_output_tokens")? ?? 0) + (out.reasoning ?? 0)
+    out
+}

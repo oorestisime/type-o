@@ -1,0 +1,11 @@
+/// Answers questions over HTTP, several at once.
+Package {
+    name: "server"
+    version: "0.0.1"
+    entry: "server.main"
+    deps: [
+        Dep { name: "ai", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

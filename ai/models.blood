@@ -14,6 +14,7 @@ pub layer Live: Models needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Cloc
             .Messages => call<Anthropic>(model, "messages", chat, emit)?,
             .Responses => call<Responses>(model, "responses", chat, emit)?,
             .Completions => call<Completions>(model, "chat/completions", chat, emit)?,
+            .Interactions => call<Interactions>(model, "interactions", chat, emit)?,
         }
     }
 }
@@ -140,6 +141,7 @@ priv fn request(model: Model, path: str, chat: Chat) -> http.ClientRequest fails
         .with_header("User-Agent", "type-o/0.0.1")?
     req = match model.api {
         .Messages => req.with_header("x-api-key", model.key.expose())?.with_header("anthropic-version", "2023-06-01")?,
+        .Interactions => req.with_header("x-goog-api-key", model.key.expose())?,
         .Responses | .Completions => {
             // Servers on your own computer often have no key.
             if model.key.expose().is_empty() { req } else { req.with_bearer(model.key.expose())? }
@@ -150,14 +152,28 @@ priv fn request(model: Model, path: str, chat: Chat) -> http.ClientRequest fails
 }
 
 /// Most providers wrap an error as `{"error": {"type": .., "message": ..}}`, and xAI as
-/// `{"code": .., "error": "message"}`. Anything else is shown as it came.
+/// `{"code": .., "error": "message"}`. Google may put its error in a list, and says inside it how long to
+/// wait. Anything else is shown as it came.
 priv fn http_error(status: u16, body: str, retry_after: Option<str>) -> Error {
     let wait_ms: Option<u64> = try { .Some(std.num.min(std.num.parse_u64(retry_after ?? "")?, 86_400) * 1_000) } catch { _ => .None }
     try {
-        let reply = std.json.Cursor.new(std.bytes.of_str(body))
+        let text = body.clone()
+        let list = std.json.Cursor.new(std.bytes.of_str(body))
+        if list.kind()? == .Array && list.next_elem()? is .Some(first) { text = raw_json(first)? }
+        let reply = std.json.Cursor.new(std.bytes.of_str(text))
         let error = reply.field("error")?
         if error.kind()? == .Str {
             return .Provider { status: .Some(status), kind: reply.str_or("code", "error")?, message: error.as_str()?, wait_ms }
+        }
+        if error.opt_field("details")? is .Some(details) {
+            if details.kind()? == .Array {
+                while details.next_elem()? is .Some(detail) {
+                    // Such as `34.4s`.
+                    let delay = if detail.kind()? == .Object { string_at(detail, "retryDelay")? } else { "" }
+                    let seconds = try { std.num.parse_f64(delay.strip_suffix("s")?)? } catch { _ => -1.0 }
+                    if seconds >= 0.0 && seconds < 86_400.0 { wait_ms = .Some((seconds * 1_000.0).to_u64()) }
+                }
+            }
         }
         .Provider { status: .Some(status), kind: error_kind(error)?, message: string_at(error, "message")?, wait_ms }
     } catch { _ => .Provider { status: .Some(status), kind: "http", message: body.clone(), wait_ms } }

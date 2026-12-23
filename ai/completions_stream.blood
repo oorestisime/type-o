@@ -48,7 +48,10 @@ impl Format for Completions {
                 "stop" => if called { .ToolCalls } else if f.refused { .Refused } else { .End },
                 "tool_calls" | "function_call" => .ToolCalls,
                 "length" => .Length,
-                "content_filter" => .Refused,
+                // The rest are Z.ai's.
+                "content_filter" | "sensitive" => .Refused,
+                "model_context_window_exceeded" => .Length,
+                "network_error" => .Failed,
                 _ => .Other,
             },
             usage: f.usage,

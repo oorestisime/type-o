@@ -90,6 +90,8 @@ priv fn error_kind(error: std.json.Cursor) -> str fails { std.json.Bad } {
     let code = string_at(error, "code")?
     if !code.is_empty() { return code }
     let kind = string_at(error, "type")?
+    // Google's name for it.
+    if kind.is_empty() { kind = string_at(error, "status")? }
     if kind.is_empty() { "error" } else { kind }
 }
 

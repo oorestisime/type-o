@@ -9,9 +9,8 @@ AI models from Blood, with one interface over different providers.
 
 > **Status: early.** Claude, GPT and a small Qwen3 running on our own computer have each held a real
 > conversation through it, with tool calls and typed answers. Claude and GPT have also read pictures and
-> PDFs and searched the web. xAI and OpenCode have only been reached with a made-up key, which they
-> correctly refused. xAI is also checked against the AI SDK; OpenCode uses the same format as OpenAI but
-> has no check of its own.
+> PDFs and searched the web. We don't have keys for the other providers, so
+> [the list](#providers) says how far each one is tested. If you have a key, tell us how it goes.
 >
 > **Blood's encryption (TLS) is pre-alpha and unaudited**, by its own description, and your API key
 > travels over it. Use a key with a low spending limit.
@@ -179,7 +178,7 @@ PDFs this way.
 
 ### Web search
 
-Claude, GPT and Grok can search the web themselves. Turn it on, and the answer lists the pages it cites:
+Claude, GPT, Grok and Gemini can search the web themselves. Turn it on, and the answer lists the pages it cites:
 
 ```blood
 chat.web_search = true
@@ -209,6 +208,24 @@ Claude's off.
 `model.time_limit_ms = .Some(30_000)` gives up with `ai.Error.TimedOut` if an answer isn't complete within 30
 seconds, retries included. Without it, Type O waits as long as the answer keeps coming.
 
+### Servers
+
+A connection belongs to one thread, so give each worker its own. Then one slow answer doesn't hold up the
+rest:
+
+```blood
+layer Workers(model: ai.Model): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        provide { http.DnsLookup, http.tls.Live, ai.Live, ai.Retry } {
+            .Reply(reply(model, std.text.from_utf8_lossy(req.body_bytes())))
+        }
+    }
+}
+```
+
+[`server`](server/main.blood) is the whole program. With eight workers, eight answers that took a second each
+were all done in one second.
+
 ### Complete programs
 
 [`example`](example/main.blood) is the program above. [`research`](research/main.blood) is a research agent for
@@ -221,25 +238,35 @@ blood run research.main -- "Is it safe to drink the tap water in Athens?"
 
 ### Providers
 
-| | |
-|---|---|
-| `ai.anthropic(name, key)` | Claude |
-| `ai.openai(name, key)` | GPT |
-| `ai.xai(name, key)` | Grok |
-| `ai.opencode(name, key, session)` | Any model on OpenCode, paid from your balance |
-| `ai.opencode_go(name, key, app, session)` | An OpenCode Go subscription |
-| `ai.Model.at(api, base, name, key)` | Any other server, including on your own computer |
+| | | Tested |
+|---|---|---|
+| `ai.anthropic(name, key)` | Claude | For real |
+| `ai.openai(name, key)` | GPT | For real |
+| `ai.gemini(name, key)` | Gemini | Against the AI SDK |
+| `ai.xai(name, key)` | Grok | Against the AI SDK |
+| `ai.zai(name, key)` | GLM | Requests only, against the AI SDK |
+| `ai.openrouter(name, key)` | Any model on OpenRouter | Not yet; same format as GPT |
+| `ai.vercel(name, key)` | Any model on Vercel's AI Gateway | Not yet; same format as GPT |
+| `ai.opencode(name, key, session)` | Any model on OpenCode, paid from your balance | Not yet; same format as GPT |
+| `ai.opencode_go(name, key, app, session)` | An OpenCode Go subscription | Not yet |
+| `ai.Model.at(api, base, name, key)` | Any other server, including on your own computer | A local Qwen3, for real |
+
+"Against the AI SDK" means [the comparison below](#how-its-tested), without a real key. We did reach every
+one of these servers except OpenCode Go with a made-up key, and each refused it with a clear error.
 
 Most other providers copied OpenAI's older format, Chat Completions. Give `Model.at` their address:
 
 ```blood
-let hosted = ai.Model.at(.Completions, "https://openrouter.ai/api/v1", "some/model", key)
+let hosted = ai.Model.at(.Completions, "https://api.groq.com/openai/v1", "some-model", key)
 let local = ai.Model.at(.Completions, "http://localhost:8080/v1", "qwen3", "")
 ```
 
-Groq is at `https://api.groq.com/openai/v1`, Mistral at `https://api.mistral.ai/v1` and DeepSeek at
-`https://api.deepseek.com/v1`. We haven't tried these with a real key. Some servers ignore the format
-`ask` requests. If the answer then doesn't fit your type, you get `WrongShape`, not a value of the wrong type.
+Mistral is at `https://api.mistral.ai/v1` and DeepSeek at `https://api.deepseek.com/v1`. We haven't tried
+these with a real key.
+
+Some servers can't hold an answer to a type. Set `model.knows_schemas = false`, and `ask` describes the type
+to the model in words instead. `ai.zai` does this by itself. An answer that doesn't fit is still a
+`WrongShape`, never a value of the wrong type.
 
 For OpenAI's own models, use `ai.openai`: some of them refuse tools in the older format.
 
@@ -279,12 +306,14 @@ cited pages.
 | Anthropic | 14 | 0 | 19 |
 | OpenAI | 13 | 0 | 22 |
 | xAI | 4 | 0 | 3 |
+| Gemini | 8 | 0 | 0 |
 | Chat Completions | 8 | 0 | 0 |
 
 "Not supported yet" is mostly other tools that run on the provider's side, such as code execution. Type O reports
-those as `Skipped` instead of dropping them silently.
+those as `Skipped` instead of dropping them silently. For Gemini we left out two streams that make pictures,
+which Type O doesn't do.
 
-Networks cut streams anywhere, so each one is also replayed in pieces: 841,392 different cuts, and none
+Networks cut streams anywhere, so each one is also replayed in pieces: 880,122 different cuts, and none
 changed an answer.
 
 **Sending.** The AI SDK and Type O hold the same conversation with a local server, with a picture, a PDF,
@@ -299,10 +328,10 @@ To run it all yourself, with Blood 0.0.20, Node and [uv](https://docs.astral.sh/
 blood test
 blood build replay.main -o replay-bin
 (cd compare && npm ci && node compare.mjs && node requests.mjs && node mcp.mjs)
-for p in anthropic openai xai completions; do ./replay-bin --cut fixtures/$p; done
+for p in anthropic openai xai gemini completions; do ./replay-bin --cut fixtures/$p; done
 ```
 
 ## License
 
 [MIT](LICENSE), except the saved streams in [`fixtures`](fixtures), which come from the AI SDK under
-Apache 2.0. Type O is not affiliated with Vercel, Anomaly, OpenAI or Anthropic.
+Apache 2.0. Type O is not affiliated with Vercel, Anomaly, OpenAI, Anthropic or Google.

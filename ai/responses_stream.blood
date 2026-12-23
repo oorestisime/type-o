@@ -79,7 +79,7 @@ priv fn read_item(mut f: Responses, index: u64, item: std.json.Cursor, emit: |mo
             }
         },
         "reasoning" => emit(.Sealed { block: raw_json(item)? }),
-        "web_search_call" => {
+        "web_search_call" | "openrouter:web_search" => {
             if object(item, "action")? is .Some(action) { send_search(action, emit)? } else {
                 // xAI writes it as a tool call.
                 let input = string_at(item, "arguments")?

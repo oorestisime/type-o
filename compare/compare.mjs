@@ -7,6 +7,7 @@ import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { createXai } from '@ai-sdk/xai'
+import { createGoogle } from '@ai-sdk/google'
 
 const verbose = process.argv.includes('-v')
 const at = path => new URL(path, import.meta.url).pathname
@@ -18,6 +19,7 @@ const MODELS = {
   anthropic: options => createAnthropic(options)('claude-opus-5-6'),
   openai: options => createOpenAI(options).responses('gpt-5.4'),
   xai: options => createXai(options).responses('grok-4.7'),
+  gemini: options => createGoogle(options).interactions('gemini-3.8-flash'),
   completions: options => createOpenAICompatible({ ...options, name: 'completions', baseURL: 'http://unused', includeUsage: true }).chatModel('some-model'),
 }
 
@@ -46,7 +48,7 @@ async function reference(provider, file) {
       for (const c of anthropic?.citations ?? openai?.annotations ?? []) if (c.type === 'web_search_result_location' || c.type === 'url_citation') sources.add(c.url)
     }
     // What proves the thinking wasn't changed: a signature, or the thinking itself, encrypted.
-    const meta = part.providerMetadata?.[provider]
+    const meta = part.providerMetadata?.[provider === 'gemini' ? 'google' : provider]
     const seal = meta?.signature ?? meta?.redactedData ?? meta?.reasoningEncryptedContent
     // OpenAI and xAI may send an early version at the start; the one at the end counts.
     if (seal && (provider === 'anthropic' || part.type === 'reasoning-end')) seals.add(seal)
@@ -57,11 +59,12 @@ async function reference(provider, file) {
     else if (part.type === 'text-delta') add('text', part.delta)
     else if (part.type === 'reasoning-delta') add('reasoning', part.delta)
     else if (part.type === 'source' && part.sourceType === 'url') {
-      if (provider === 'xai') sources.add(part.url)
+      if (provider === 'xai' || provider === 'gemini') sources.add(part.url)
     }
-    else if ((part.type === 'tool-call' || part.type === 'tool-result') && part.toolName === 'web_search') {
+    else if ((part.type === 'tool-call' || part.type === 'tool-result') && (part.toolName === 'web_search' || part.toolName === 'google_search')) {
       const about = part.type === 'tool-result' ? part.result?.action : typeof part.input === 'string' ? JSON.parse(part.input || '{}') : part.input
       if (about?.query || about?.url) searches.push(about.query || about.url)
+      if (part.type === 'tool-call') searches.push(...(about?.queries ?? []))
     }
     else if (part.type === 'tool-call' && part.providerExecuted) beyond.add('hosted tools')
     else if (part.type === 'tool-call') parts.push({ kind: 'tool-call', id: part.toolCallId, name: part.toolName, input: part.input })

@@ -1,0 +1,59 @@
+namespace ai
+
+/// Reads `steps` as one answer from Gemini, and what it would look like sent back.
+priv fn gemini_answer(steps: Vec<str>) -> (Vec<Event>, str) fails { Error } {
+    let seen: Vec<Event> = []
+    let reader = Reader.new<Interactions>()
+    for step in steps { reader.feed(std.bytes.of_str("data: $step\n\n"), { move event => seen.push(move event) })? }
+    reader.end() { move event => seen.push(move event) }?
+    let parts: Vec<Part> = []
+    for event in seen {
+        if event is .Sealed { block } { parts.push(.Sealed { block: block.clone() }) }
+        if event is .ToolCall { id, name, input } { parts.push(.ToolCall { id: id.clone(), name: name.clone(), input: input.clone() }) }
+    }
+    let chat = Chat.new("")
+    chat.messages.push(.Assistant { parts })
+    (seen, request_body(gemini("m", ""), chat))
+}
+
+test "Gemini's first words can come before the first piece" {
+    let (seen, body) = gemini_answer([
+        r#"{"event_type":"step.start","index":0,"step":{"type":"thought","signature":"","summary":[{"type":"text","text":"Hm"}]}}"#,
+        r#"{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"c2ln"}}"#,
+        r#"{"event_type":"step.stop","index":0}"#,
+        r#"{"event_type":"step.start","index":1,"step":{"type":"model_output","content":[{"type":"text","text":"No"}]}}"#,
+        r#"{"event_type":"step.delta","index":1,"delta":{"type":"text","text":", dry."}}"#,
+        r#"{"event_type":"step.stop","index":1}"#,
+        r#"{"event_type":"interaction.completed","interaction":{"status":"completed","usage":{"total_input_tokens":5,"total_output_tokens":2,"total_thought_tokens":3}}}"#,
+    ])?
+    let thought = r#"{"type":"thought","signature":"c2ln","summary":[{"type":"text","text":"Hm"}]}"#
+    assert seen == [
+        Event.Reasoning { text: "Hm" },
+        Event.Sealed { block: thought.clone() },
+        Event.Text { text: "No" },
+        Event.Text { text: ", dry." },
+        Event.Done { stop: .End, usage: Usage { input: 5, output: 5, reasoning: .Some(3) } },
+    ]
+    assert body.contains(thought)
+}
+
+test "each of Gemini's tool calls keeps its own signature" {
+    let (_, body) = gemini_answer([
+        r#"{"event_type":"step.start","index":0,"step":{"type":"function_call","id":"a","name":"One","arguments":{},"signature":"c2ln"}}"#,
+        r#"{"event_type":"step.start","index":1,"step":{"type":"function_call","id":"b","name":"Two","arguments":{}}}"#,
+        r#"{"event_type":"step.delta","index":1,"delta":{"type":"arguments_delta","arguments":"{\"x\":1}"}}"#,
+        r#"{"event_type":"step.stop","index":0}"#,
+        r#"{"event_type":"step.stop","index":1}"#,
+        r#"{"event_type":"interaction.completed","interaction":{"status":"completed"}}"#,
+    ])?
+    assert body.contains(r#"{"type":"function_call","id":"a","name":"One","arguments":{},"signature":"c2ln"}"#)
+    assert body.contains(r#"{"type":"function_call","id":"b","name":"Two","arguments":{"x":1}}"#)
+}
+
+test "Z.ai is told in words what shape to answer in" {
+    let chat = Chat.new("Be brief.")
+    chat.answer_schema = .Some("{\"type\":\"object\"}")
+    let body = request_body(zai("glm-5.4", ""), chat)
+    assert body.contains(r#""response_format":{"type":"json_object"}"#)
+    assert body.contains(r#"Be brief.\n\nAnswer with a JSON object"#)
+}

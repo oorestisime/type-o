@@ -112,6 +112,11 @@ test "errors from each provider read the same" {
     assert openai_style == Error.Provider { status: .Some(429), kind: "rate_limit_exceeded", message: "Slow down", wait_ms: .Some(3_000) }
     let xai_style = http_error(400, r#"{"code":"invalid-argument","error":"Bad key"}"#, .None)
     assert xai_style == Error.Provider { status: .Some(400), kind: "invalid-argument", message: "Bad key", wait_ms: .None }
+    let google_style = http_error(429, r#"{"error":{"code":429,"message":"Slow down","status":"RESOURCE_EXHAUSTED","details":[{"@type":"x"},{"retryDelay":"34.5s"}]}}"#, .None)
+    assert google_style == Error.Provider { status: .Some(429), kind: "RESOURCE_EXHAUSTED", message: "Slow down", wait_ms: .Some(34_500) }
+    let google_list = http_error(400, r#"[{"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT","details":[{"reason":"API_KEY_INVALID"}]}}]"#, .None)
+    assert google_list == Error.Provider { status: .Some(400), kind: "INVALID_ARGUMENT", message: "API key not valid.", wait_ms: .None }
+    assert http_error(500, "[]", .None) == Error.Provider { status: .Some(500), kind: "http", message: "[]", wait_ms: .None }
     let page = http_error(502, "<html>", .Some("Wed, 21 Oct"))
     assert page == Error.Provider { status: .Some(502), kind: "http", message: "<html>", wait_ms: .None }
 }

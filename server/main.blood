@@ -1,0 +1,39 @@
+/// Answers questions sent to `/ask`, several at once. Set `ANTHROPIC_API_KEY`, start it, then:
+/// `curl -d "Do octopuses dream?" localhost:8099/ask`
+namespace server
+
+const ASK: u32 = 1
+
+/// Sends each question to a worker, so a slow answer holds nobody else up.
+layer Routes: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { b.add_with_plan(.Post, "/ask", ASK, .Worker {})? }
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome { .Reply(http.Response.text(404, "Nothing here")) }
+}
+
+/// Each worker is a thread with a connection of its own.
+layer Workers(model: ai.Model): http.WorkerHandler needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        provide { http.DnsLookup, http.tls.Live, ai.Live, ai.Retry } { .Reply(reply(model, std.text.from_utf8_lossy(req.body_bytes()))) }
+    }
+}
+
+fn reply(model: ai.Model, question: str) -> http.Response needs { ai.Models } {
+    let chat = ai.Chat.new("Answer in one sentence.")
+    chat.user(question)
+    try { http.Response.text(200, chat.send(model) { _ => {} }?.text.clone()) } catch { e => http.Response.text(502, "$e") }
+}
+
+pub fn main() fails { std.sys.IoError, http.WorkerLimitExceeded, http.RouteConflict } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let model = ai.anthropic("claude-haiku-5-5", std.sys.Env.var("ANTHROPIC_API_KEY") ?? "")
+        let pool = http.WorkerPool.new(http.WorkerConfig { workers: 8 })?
+        defer http.WorkerPool.release(move pool)
+        provide { Routes, Workers(model), http.SseHub.None, http.PipeLane.None, http.Ticker.None, http.WorkerLane.FromPool(pool) } {
+            scope {
+                let working = fork { pool.run() }
+                defer std.tasks.Task.cancel(move working)
+                http.serve_exchange(8099)?
+            }
+        }
+    }
+}

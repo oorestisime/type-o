@@ -10,6 +10,8 @@ pub enum Api {
     Responses,
     /// OpenAI's older Chat Completions API, which most other providers and local servers serve.
     Completions,
+    /// Google's Interactions API, for Gemini.
+    Interactions,
 }
 
 pub struct Model {
@@ -25,6 +27,9 @@ pub struct Model {
     /// The longest to wait for an answer to be complete, in milliseconds, tries included. `run` asks
     /// for several answers, and each gets this long. `.None` waits as long as the answer keeps coming.
     pub time_limit_ms: Option<u64> = .None
+    /// Whether the provider can hold an answer to a JSON Schema. If not, `ask` and `choose` describe the
+    /// shape in words, and an answer that doesn't fit fails with `WrongShape`. Only for `.Completions`.
+    pub knows_schemas: bool = true
 }
 
 pub fn anthropic(name: str, key: str) -> Model {
@@ -37,6 +42,28 @@ pub fn openai(name: str, key: str) -> Model {
 
 pub fn xai(name: str, key: str) -> Model {
     Model.at(.Responses, "https://api.x.ai/v1", name, key)
+}
+
+/// Gemini, straight from Google.
+pub fn gemini(name: str, key: str) -> Model {
+    Model.at(.Interactions, "https://generativelanguage.googleapis.com/v1beta", name, key)
+}
+
+/// GLM, straight from Z.ai.
+pub fn zai(name: str, key: str) -> Model {
+    let model = Model.at(.Completions, "https://api.z.ai/api/paas/v4", name, key)
+    model.knows_schemas = false
+    model
+}
+
+/// Any model on OpenRouter, by its name there, such as `google/gemini-3.8-flash`.
+pub fn openrouter(name: str, key: str) -> Model {
+    Model.at(.Responses, "https://openrouter.ai/api/v1", name, key)
+}
+
+/// Any model on Vercel's AI Gateway, by its name there, such as `zai/glm-5.4`.
+pub fn vercel(name: str, key: str) -> Model {
+    Model.at(.Responses, "https://ai-gateway.vercel.sh/v1", name, key)
 }
 
 /// Any model on OpenCode, paid from your balance. `session` names the conversation and must stay
