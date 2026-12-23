@@ -24,7 +24,7 @@ packages underneath reach the network and read your system's certificates.
     deps: [
         Dep {
             name: "ai"
-            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "9140a5940a8f2aac738ad79240a5c71c02652fbc", path: "ai" }
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "84917399ce68d54943ea52ac2f9b419c5bc5bdff", path: "ai" }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
