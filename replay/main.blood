@@ -61,7 +61,7 @@ priv fn answer<F: ai.Format>(file: str, body: [u8], first: u64, step: u64) -> An
             at = to
             size = step
         }
-        reader.end()?
+        reader.end() { move event => add(mut out.parts, move event) }?
     } catch {
         ai.Error.Provider { kind, .. } => out.error = "provider: $kind",
         ai.Error.Garbled { why } => out.error = "garbled: $why",
@@ -142,6 +142,7 @@ priv fn call(provider: str, url: str) -> str needs { ai.Models } {
         "anthropic" => ai.anthropic("claude-opus-5-6", "KEY"),
         "openai" => ai.openai("gpt-5.4", "KEY"),
         "xai" => ai.xai("grok-4.7", "KEY"),
+        "completions" => ai.Model.at(.Completions, url, "some-model", "KEY"),
         _ => ai.opencode_go("kimi-k3", "KEY", "replay/1.0", "ses_1"),
     }
     model.base = url.clone()
@@ -169,9 +170,11 @@ pub fn main() -> u8 {
             return 0
         }
         try {
-            // The folder is named after the provider.
+            // The folder is named after the provider, or the format many share.
             let failed = if dir.ends_with("anthropic") {
                 replay<ai.Anthropic>(dir, cutting)?
+            } else if dir.ends_with("completions") {
+                replay<ai.Completions>(dir, cutting)?
             } else {
                 replay<ai.Responses>(dir, cutting)?
             }

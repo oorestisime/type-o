@@ -5,6 +5,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { createXai } from '@ai-sdk/xai'
 
 const verbose = process.argv.includes('-v')
@@ -17,6 +18,7 @@ const MODELS = {
   anthropic: options => createAnthropic(options)('claude-opus-5-6'),
   openai: options => createOpenAI(options).responses('gpt-5.4'),
   xai: options => createXai(options).responses('grok-4.7'),
+  completions: options => createOpenAICompatible({ ...options, name: 'completions', baseURL: 'http://unused', includeUsage: true }).chatModel('some-model'),
 }
 
 // Streams that read the same way in both, but where the AI SDK then does something Type O doesn't.
@@ -85,6 +87,6 @@ for (const provider of Object.keys(MODELS)) {
     if (verbose || verdict === 'different') console.log(verdict.padEnd(18), file.replace('.chunks.txt', '').padEnd(52), [...new Set([...theirs.beyond, ...skipped])].join(', ') || mine.error)
     if (verdict === 'different') console.log('  AI SDK', JSON.stringify(a).slice(0, 900), '\n  Type O', JSON.stringify(b).slice(0, 900), mine.error)
   }
-  console.log(provider.padEnd(10), tally)
+  console.log(provider.padEnd(12), tally)
   if (tally.different) process.exitCode = 1
 }

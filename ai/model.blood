@@ -8,6 +8,8 @@ pub enum Api {
     Messages,
     /// OpenAI's Responses API, which xAI and others also serve.
     Responses,
+    /// OpenAI's older Chat Completions API, which most other providers and local servers serve.
+    Completions,
 }
 
 pub struct Model {
@@ -53,7 +55,7 @@ pub fn opencode_go(name: str, key: str, app: str, session: str) -> Model {
 }
 
 /// A model on any other server that speaks one of the formats. Plain `http://` works only for this
-/// computer.
+/// computer, where `key` may be empty.
 pub fn Model.at(api: Api, base: str, name: str, key: str) -> Model {
     Model { api, base: base.clone(), name: name.clone(), key: std.Redacted.new(key.clone()) }
 }

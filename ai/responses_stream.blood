@@ -11,7 +11,7 @@ pub struct Responses {
 
 impl Format for Responses {
     fn start() -> Self { Responses {} }
-    fn finished(f: Self) -> bool { f.finished }
+    fn end(mut f: Self, _emit: |move Event|) fails { Error } { if !f.finished { fail .Interrupted } }
     fn read(mut f: Self, event: std.json.Cursor, emit: |move Event|) fails { std.json.Bad, Error } {
         match event.field("type")?.as_str()? {
             "response.output_text.delta" => {
@@ -93,15 +93,4 @@ priv fn read_responses_usage(response: std.json.Cursor) -> Usage fails { std.jso
     // xAI has been seen leaving the cached tokens out of the total.
     if out.cache_read > out.input { out.input += out.cache_read }
     out
-}
-
-/// A field that is an object; missing and null are both `.None`.
-priv fn object(from: std.json.Cursor, name: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
-    let .Some(value) = from.opt_field(name)? else { return .None }
-    if value.kind()? == .Object { .Some(value) } else { .None }
-}
-
-priv fn provider_error(error: std.json.Cursor) -> Error fails { std.json.Bad } {
-    let kind = error.opt_str("code")? ?? error.opt_str("type")? ?? "error"
-    .Provider { status: .None, kind, message: error.opt_str("message")? ?? "", wait_ms: .None }
 }

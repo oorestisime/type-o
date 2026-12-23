@@ -22,7 +22,7 @@ pub struct Anthropic {
 
 impl Format for Anthropic {
     fn start() -> Self { Anthropic {} }
-    fn finished(f: Self) -> bool { f.complete && f.message is .None }
+    fn end(mut f: Self, _emit: |move Event|) fails { Error } { if !f.complete || f.message is .Some(_) { fail .Interrupted } }
     fn read(mut f: Self, event: std.json.Cursor, emit: |move Event|) fails { std.json.Bad, Error } {
         match event.field("type")?.as_str()? {
             "message_start" => start_message(mut f, event.field("message")?)?,

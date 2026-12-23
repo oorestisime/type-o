@@ -8,6 +8,7 @@ pub fn request_body(model: Model, chat: Chat) -> str {
     match model.api {
         .Messages => messages_body(model, chat),
         .Responses => responses_body(model, chat),
+        .Completions => completions_body(model, chat),
     }
 }
 
@@ -22,7 +23,10 @@ priv fn messages_body(model: Model, chat: Chat) -> str {
                     match part {
                         .Text { text } => blocks.push("{\"type\":\"text\",\"text\":${quoted(text)}}"),
                         // Thinking from another kind of provider means nothing here.
-                        .Sealed { block } => if !is_reasoning_item(block) { blocks.push(block.clone()) },
+                        .Sealed { block } => {
+                            let kind = sealed_kind(block)
+                            if kind == "thinking" || kind == "redacted_thinking" { blocks.push(block.clone()) }
+                        },
                         .ToolCall { id, name, input } => {
                             // A model can write broken JSON; sending it back would break the request.
                             let input = if is_object(input) { input } else { "{}" }
@@ -71,8 +75,9 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
             },
             .Assistant { parts } => for part in parts {
                 match part {
-                    .Text { text } => items.push("{\"role\":\"assistant\",\"content\":${quoted(text)}}"),
-                    .Sealed { block } => if is_reasoning_item(block) { items.push(block.clone()) },
+                    // OpenAI doesn't need the type here, but llama.cpp does.
+                    .Text { text } => items.push("{\"type\":\"message\",\"role\":\"assistant\",\"content\":${quoted(text)}}"),
+                    .Sealed { block } => if sealed_kind(block) == "reasoning" { items.push(block.clone()) },
                     .ToolCall { id, name, input } => {
                         items.push("{\"type\":\"function_call\",\"call_id\":${quoted(id)},\"name\":${quoted(name)},\"arguments\":${quoted(input)}}")
                     },
@@ -107,6 +112,61 @@ priv fn responses_body(model: Model, chat: Chat) -> str {
     "{${std.text.join(fields, ",")}}"
 }
 
+priv fn completions_body(model: Model, chat: Chat) -> str {
+    let messages: Vec<str> = []
+    if !chat.system.is_empty() { messages.push("{\"role\":\"system\",\"content\":${quoted(chat.system)}}") }
+    for message in chat.messages {
+        match message {
+            .User { text } => messages.push("{\"role\":\"user\",\"content\":${quoted(text)}}"),
+            .Assistant { parts } => {
+                let said = ""
+                let calls: Vec<str> = []
+                let thinking = ""
+                for part in parts {
+                    match part {
+                        .Text { text } => said.push(text),
+                        .Sealed { block } => {
+                            let kind = sealed_kind(block)
+                            if kind == "chat_reasoning_content" || kind == "chat_reasoning" {
+                                thinking = ",\"${kind.strip_prefix("chat_") ?? kind}\":${quoted(sealed_text(block))}"
+                            }
+                        },
+                        .ToolCall { id, name, input } => {
+                            calls.push("{\"id\":${quoted(id)},\"type\":\"function\",\"function\":{\"name\":${quoted(name)},\"arguments\":${quoted(input)}}}")
+                        },
+                    }
+                }
+                let content = if said.is_empty() && !calls.is_empty() { "null" } else { quoted(said) }
+                let tools = if calls.is_empty() { "" } else { ",\"tool_calls\":${list(calls)}" }
+                messages.push("{\"role\":\"assistant\",\"content\":$content$thinking$tools}")
+            },
+            .Tools { results } => for r in results {
+                messages.push("{\"role\":\"tool\",\"tool_call_id\":${quoted(r.id)},\"content\":${quoted(r.output)}}")
+            },
+        }
+    }
+    let fields: Vec<str> = [
+        "\"model\":${quoted(model.name)}",
+        "\"messages\":${list(messages)}",
+        "\"stream\":true",
+        // Without this, most servers don't count tokens for a stream.
+        "\"stream_options\":{\"include_usage\":true}",
+    ]
+    if chat.max_tokens is .Some(max) { fields.push("\"max_tokens\":$max") }
+    if !chat.tools.is_empty() {
+        let tools: Vec<str> = []
+        for t in chat.tools {
+            tools.push("{\"type\":\"function\",\"function\":{\"name\":${quoted(t.name)}${described(t)},\"parameters\":${t.schema}}}")
+        }
+        fields.push("\"tools\":${list(tools)}")
+    }
+    if chat.answer_schema is .Some(schema) {
+        fields.push("\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"response\",\"strict\":true,\"schema\":$schema}}")
+        if !chat.tools.is_empty() { fields.push("\"tool_choice\":\"none\"") }
+    }
+    "{${std.text.join(fields, ",")}}"
+}
+
 priv fn quoted(text: str) -> str { std.json.encode(text) }
 
 priv fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
@@ -115,9 +175,13 @@ priv fn described(tool: ToolSpec) -> str {
     if tool.about.is_empty() { "" } else { ",\"description\":${quoted(tool.about)}" }
 }
 
-priv fn is_reasoning_item(block: str) -> bool {
-    let kind = try { std.json.Cursor.new(std.bytes.of_str(block)).field("type")?.as_str()? } catch { std.json.Bad { .. } => "unknown" }
-    kind == "reasoning"
+/// Which format a stretch of thinking came from. The others can't use it.
+priv fn sealed_kind(block: str) -> str {
+    try { string_at(std.json.Cursor.new(std.bytes.of_str(block)), "type")? } catch { std.json.Bad { .. } => "unknown" }
+}
+
+priv fn sealed_text(block: str) -> str {
+    try { string_at(std.json.Cursor.new(std.bytes.of_str(block)), "text")? } catch { std.json.Bad { .. } => "" }
 }
 
 priv fn is_object(text: str) -> bool {

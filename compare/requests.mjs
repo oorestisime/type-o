@@ -5,6 +5,7 @@ import { createServer } from 'node:http'
 import { isDeepStrictEqual } from 'node:util'
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { createOpenAI } from '@ai-sdk/openai'
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { createXai } from '@ai-sdk/xai'
 import { Output, streamText, stepCountIs, tool } from 'ai'
 import { z } from 'zod'
@@ -67,6 +68,20 @@ const responsesTurns = [
 
 responsesTurns.push(JSON.parse(JSON.stringify(responsesTurns[1]), (key, value) => value === 'No ☀' ? forecast : value))
 
+const chunk = (delta, more = {}) => ({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'some-model', choices: [{ index: 0, delta, finish_reason: null, ...more }] })
+const last = reason => [chunk({}, { finish_reason: reason }), { ...chunk({}), choices: [], usage: { prompt_tokens: 9, completion_tokens: 5, total_tokens: 14 } }]
+const completionsTurns = [
+  [
+    chunk({ role: 'assistant', content: null, reasoning_content: 'Hmm ' }), chunk({ reasoning_content: '☂' }), chunk({ content: 'Let me look.' }),
+    chunk({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'Weather', arguments: '{"city":' } }] }),
+    chunk({ tool_calls: [{ index: 0, function: { arguments: '"Αθήνα"}' } }] }),
+    chunk({ tool_calls: [{ index: 1, id: 'call_2', type: 'function', function: { name: 'Weather', arguments: '{"city":"Naxos","days":2}' } }] }),
+    ...last('tool_calls'),
+  ],
+  [chunk({ role: 'assistant', content: 'No ' }), chunk({ content: '☀' }), ...last('stop')],
+  [chunk({ role: 'assistant', content: forecast }), ...last('stop')],
+]
+
 const seen = []
 let turns, busy
 const server = createServer(async (req, res) => {
@@ -80,7 +95,7 @@ const server = createServer(async (req, res) => {
   const agents = req.rawHeaders.filter((_, i) => req.rawHeaders[i - 1]?.toLowerCase() === 'user-agent' && i % 2)
   seen.push({ path: req.url, headers: req.headers, agents, body: JSON.parse(body) })
   res.writeHead(200, { 'content-type': 'text/event-stream' })
-  const bytes = Buffer.from(turns[seen.length - 1].map(e => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''))
+  const bytes = Buffer.from(turns[seen.length - 1].map(e => `${e.type ? `event: ${e.type}\n` : ''}data: ${JSON.stringify(e)}\n\n`).join(''))
   // In awkward pieces, splitting even single characters.
   for (let i = 0; i < bytes.length; i += 37) { res.write(bytes.subarray(i, i + 37)); await new Promise(r => setImmediate(r)) }
   res.end()
@@ -119,10 +134,10 @@ function settle({ path, body }) {
   for (const t of body.tools) {
     delete t.strict // Type O always sends `false`. The AI SDK leaves it out for xAI.
     delete t.eager_input_streaming // An optional Anthropic speed-up.
-    const schema = t.input_schema ?? t.parameters
+    const schema = t.input_schema ?? t.parameters ?? t.function.parameters
     delete schema.$schema
   }
-  const answer = (body.output_config ?? body.text)?.format.schema
+  const answer = (body.output_config ?? body.text)?.format.schema ?? body.response_format?.json_schema.schema
   delete answer?.$schema
   // Two ways to say "or null"; Type O's also works for enums and structs.
   for (const field of Object.values(answer?.properties ?? {})) {
@@ -132,6 +147,7 @@ function settle({ path, body }) {
     }
   }
   for (const item of body.input ?? []) {
+    if (item.type === 'message') delete item.type // Optional, but llama.cpp needs it.
     if (item.role === 'developer') item.role = 'system' // The same thing to OpenAI.
     if (item.type === 'reasoning' || item.type === 'function_call') delete item.status
     if (item.type === 'function_call') delete item.id // Optional.
@@ -145,6 +161,7 @@ for (const [provider, model, script] of [
   ['anthropic', createAnthropic({ apiKey: 'KEY', baseURL: url })('claude-opus-5-6'), anthropicTurns],
   ['openai', createOpenAI({ apiKey: 'KEY', baseURL: url }).responses('gpt-5.4'), responsesTurns],
   ['xai', createXai({ apiKey: 'KEY', baseURL: url }).responses('grok-4.7'), responsesTurns],
+  ['completions', createOpenAICompatible({ name: 'completions', apiKey: 'KEY', baseURL: url, includeUsage: true, supportsStructuredOutputs: true }).chatModel('some-model'), completionsTurns],
 ]) {
   turns = script
   const a = await record(theirs(model))

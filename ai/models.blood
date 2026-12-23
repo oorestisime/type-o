@@ -13,6 +13,7 @@ pub layer Live: Models needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Cloc
         match model.api {
             .Messages => call<Anthropic>(model, "messages", chat, emit)?,
             .Responses => call<Responses>(model, "responses", chat, emit)?,
+            .Completions => call<Completions>(model, "chat/completions", chat, emit)?,
         }
     }
 }
@@ -76,7 +77,7 @@ priv fn call<F: Format>(model: Model, path: str, chat: Chat, emit: |move Event|)
     fails { Error } {
     let local = model.base.starts_with("http://localhost") || model.base.starts_with("http://127.0.0.1")
     let config = http.StreamConfig { allow_http: local, allow_private_ips: local }
-    if model.key.expose().is_empty() { fail .Setup { why: "there is no API key for ${model.name}" } }
+    if model.key.expose().is_empty() && !local { fail .Setup { why: "there is no API key for ${model.name}" } }
     let req = try { request(model, path, chat)? } catch {
         _ => fail .Setup { why: "the API key or a header has a character that isn't allowed" },
     }
@@ -91,7 +92,7 @@ priv fn call<F: Format>(model: Model, path: str, chat: Chat, emit: |move Event|)
     let reader = Reader.new<F>()
     loop {
         let chunk = try { stream.next_chunk()? } catch { _ => fail .Network { why: "the connection broke" } }
-        let .Some(bytes) = chunk else { return reader.end()? }
+        let .Some(bytes) = chunk else { return reader.end(emit)? }
         reader.feed(bytes, emit)?
     }
 }
@@ -104,7 +105,10 @@ priv fn request(model: Model, path: str, chat: Chat) -> http.ClientRequest fails
         .with_header("User-Agent", "type-o/0.0.1")?
     req = match model.api {
         .Messages => req.with_header("x-api-key", model.key.expose())?.with_header("anthropic-version", "2023-06-01")?,
-        .Responses => req.with_bearer(model.key.expose())?,
+        .Responses | .Completions => {
+            // Servers on your own computer often have no key.
+            if model.key.expose().is_empty() { req } else { req.with_bearer(model.key.expose())? }
+        },
     }
     for (name, value) in model.headers { req = req.with_header(name, value)? }
     req
@@ -120,7 +124,6 @@ priv fn http_error(status: u16, body: str, retry_after: Option<str>) -> Error {
         if error.kind()? == .Str {
             return .Provider { status: .Some(status), kind: reply.str_or("code", "error")?, message: error.as_str()?, wait_ms }
         }
-        let kind = error.opt_str("code")? ?? error.opt_str("type")? ?? "error"
-        .Provider { status: .Some(status), kind, message: error.str_or("message", "")?, wait_ms }
+        .Provider { status: .Some(status), kind: error_kind(error)?, message: string_at(error, "message")?, wait_ms }
     } catch { _ => .Provider { status: .Some(status), kind: "http", message: body.clone(), wait_ms } }
 }

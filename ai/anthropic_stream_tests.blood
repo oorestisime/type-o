@@ -25,7 +25,7 @@ priv fn read_all(body: str) -> (Vec<Event>, Option<Error>) {
     let reader = Reader.new<Anthropic>()
     let error: Option<Error> = try {
         reader.feed(std.bytes.of_str(body)) { move event => seen.push(move event) }?
-        reader.end()?
+        reader.end() { move event => seen.push(move event) }?
         .None
     } catch { e => .Some(e) }
     (seen, error)

@@ -1,0 +1,48 @@
+namespace ai
+
+/// Reads `chunks` as one answer, and what it would look like sent back.
+priv fn completions_answer(chunks: Vec<str>) -> (Vec<Event>, str) fails { Error } {
+    let seen: Vec<Event> = []
+    let reader = Reader.new<Completions>()
+    for chunk in chunks { reader.feed(std.bytes.of_str("data: $chunk\n\n"), { move event => seen.push(move event) })? }
+    reader.end() { move event => seen.push(move event) }?
+    let chat = Chat.new("")
+    let parts: Vec<Part> = []
+    for event in seen { if event is .Sealed { block } { parts.push(.Sealed { block: block.clone() }) } }
+    chat.messages.push(.Assistant { parts })
+    (seen, request_body(Model.at(.Completions, "http://localhost/v1", "m", ""), chat))
+}
+
+test "tool calls without an index or id, from a server that says stop" {
+    let (seen, _) = completions_answer([
+        r#"{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"One","arguments":"{\"x\":"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":"1}"}}]}}]}"#,
+        r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"Two"}}]}}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":null}"#,
+        "[DONE]",
+    ])?
+    assert seen == [
+        Event.ToolCall { id: "a", name: "One", input: r#"{"x":1}"# },
+        Event.ToolCall { id: "call_1", name: "Two", input: "{}" },
+        Event.Done { stop: .ToolCalls, usage: Usage {} },
+    ]
+}
+
+test "thinking goes back under the name it came with" {
+    for name in ["reasoning", "reasoning_content"] {
+        let (_, body) = completions_answer([
+            "{\"choices\":[{\"delta\":{\"$name\":\"Hm\"}}]}",
+            r#"{"choices":[{"delta":{"content":"Hi"},"finish_reason":"stop"}]}"#,
+        ])?
+        assert body.contains("\"$name\":\"Hm\"")
+    }
+}
+
+test "an error in the middle, and an answer that never finished" {
+    let failed: Option<Error> = try { let _ = completions_answer([r#"{"error":{"message":"Busy","code":503,"type":"server_error"}}"#])?
+        .None } catch { e => .Some(e) }
+    assert failed == .Some(.Provider { status: .None, kind: "server_error", message: "Busy", wait_ms: .None })
+    let cut: Option<Error> = try { let _ = completions_answer([r#"{"choices":[{"delta":{"content":"Hi"}}]}"#])?
+        .None } catch { e => .Some(e) }
+    assert cut == .Some(.Interrupted)
+}

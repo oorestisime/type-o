@@ -6,8 +6,8 @@ pub trait Format {
     fn start() -> Self
     /// Reads the JSON of one event.
     fn read(mut f: Self, event: std.json.Cursor, emit: |move Event|) fails { std.json.Bad, Error }
-    /// Whether the answer is complete.
-    fn finished(f: Self) -> bool
+    /// The connection closed. Sends what was held back, or fails if the answer was cut off.
+    fn end(mut f: Self, emit: |move Event|) fails { Error }
 }
 
 /// One answer being read. Pass it the bytes as they arrive, cut anywhere, then call `end`.
@@ -32,8 +32,8 @@ pub fn Reader.feed<F: Format>(mut r: Reader<F>, bytes: [u8], emit: |move Event|)
 }
 
 /// Call when the connection closes. Fails if the answer was cut off.
-pub fn Reader.end<F: Format>(r: Reader<F>) fails { Error } {
-    if !Format.finished<F>(r.format) { fail .Interrupted }
+pub fn Reader.end<F: Format>(mut r: Reader<F>, emit: |move Event|) fails { Error } {
+    Format.end<F>(mut r.format, emit)?
 }
 
 priv fn send_text(text: str, emit: |move Event|) {
@@ -42,6 +42,32 @@ priv fn send_text(text: str, emit: |move Event|) {
 
 priv fn send_reasoning(text: str, emit: |move Event|) {
     if !text.is_empty() { emit(.Reasoning { text: text.clone() }) }
+}
+
+/// A field that is text; missing, null and anything else are all empty.
+priv fn string_at(from: std.json.Cursor, name: str) -> str fails { std.json.Bad } {
+    let .Some(value) = from.opt_field(name)? else { return "" }
+    if value.kind()? == .Str { value.as_str()? } else { "" }
+}
+
+/// A field that is an object; missing and null are both `.None`.
+priv fn object(from: std.json.Cursor, name: str) -> Option<std.json.Cursor> fails { std.json.Bad } {
+    let .Some(value) = from.opt_field(name)? else { return .None }
+    if value.kind()? == .Object { .Some(value) } else { .None }
+}
+
+/// An error sent in the middle of an answer.
+priv fn provider_error(error: std.json.Cursor) -> Error fails { std.json.Bad } {
+    if error.kind()? == .Str { return .Provider { status: .None, kind: "error", message: error.as_str()?, wait_ms: .None } }
+    .Provider { status: .None, kind: error_kind(error)?, message: string_at(error, "message")?, wait_ms: .None }
+}
+
+/// The provider's name for an error. Some put a number in `code`, which says less than `type`.
+priv fn error_kind(error: std.json.Cursor) -> str fails { std.json.Bad } {
+    let code = string_at(error, "code")?
+    if !code.is_empty() { return code }
+    let kind = string_at(error, "type")?
+    if kind.is_empty() { "error" } else { kind }
 }
 
 priv fn raw_json(value: std.json.Cursor) -> str fails { std.json.Bad } {

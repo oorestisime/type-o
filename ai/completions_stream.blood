@@ -1,0 +1,119 @@
+/// Reads the event stream of the Chat Completions format: OpenAI's older API, which many other
+/// providers and local servers copied, each a little differently.
+namespace ai
+
+pub struct Completions {
+    priv tools: Map<u64, OpenTool> = Map.new()
+    priv thought: str = ""
+    /// What this server calls thinking. Some refuse to get it back under another name.
+    priv thought_field: str = ""
+    /// Why it stopped, once known. The token counts can come later.
+    priv reason: Option<str> = .None
+    priv refused: bool = false
+    priv usage: Usage = Usage {}
+}
+
+impl Format for Completions {
+    fn start() -> Self { Completions {} }
+    fn read(mut f: Self, event: std.json.Cursor, emit: |move Event|) fails { std.json.Bad, Error } {
+        if event.opt_field("error")? is .Some(error) {
+            if error.kind()? != .Null { fail provider_error(error)? }
+        }
+        if object(event, "usage")? is .Some(usage) { f.usage = read_completions_usage(usage)? }
+        let .Some(choices) = event.opt_field("choices")? else { return }
+        if choices.kind()? != .Array { return }
+        let .Some(choice) = choices.next_elem()? else { return }
+        if object(choice, "delta")? is .Some(delta) { read_delta(mut f, delta, emit)? }
+        let reason = string_at(choice, "finish_reason")?
+        if !reason.is_empty() { f.reason = .Some(reason) }
+    }
+    fn end(mut f: Self, emit: |move Event|) fails { Error } {
+        let .Some(reason) = f.reason else { fail .Interrupted }
+        if !f.thought.is_empty() { emit(.Sealed { block: "{\"type\":\"${f.thought_field}\",\"text\":${std.json.encode(f.thought)}}" }) }
+        let called = !f.tools.is_empty()
+        let open = f.tools.keys()
+        open.sort()
+        for index in open {
+            if f.tools.remove(index) is .Some(tool) {
+                let OpenTool { id, name, input } = tool
+                emit(.ToolCall {
+                    id: if id.is_empty() { "call_$index" } else { id }, name,
+                    input: if input.is_empty() { "{}" } else { input },
+                })
+            }
+        }
+        emit(.Done {
+            stop: match reason {
+                // Some servers say `stop` even when they called a tool.
+                "stop" => if called { .ToolCalls } else if f.refused { .Refused } else { .End },
+                "tool_calls" | "function_call" => .ToolCalls,
+                "length" => .Length,
+                "content_filter" => .Refused,
+                _ => .Other,
+            },
+            usage: f.usage,
+        })
+    }
+}
+
+priv fn read_delta(mut f: Completions, delta: std.json.Cursor, emit: |move Event|) fails { std.json.Bad } {
+    for field in ["reasoning_content", "reasoning"] {
+        let thought = string_at(delta, field)?
+        if thought.is_empty() { continue }
+        f.thought_field = "chat_$field"
+        f.thought.push(thought)
+        send_reasoning(thought, emit)
+        break
+    }
+    if delta.opt_field("content")? is .Some(content) {
+        match content.kind()? {
+            .Str => send_text(content.as_str()?, emit),
+            // Mistral sends a list when the model thinks. That thinking is shown but not sent back.
+            .Array => while content.next_elem()? is .Some(part) {
+                if part.opt_field("thinking")? is .Some(pieces) {
+                    if pieces.kind()? != .Array { continue }
+                    while pieces.next_elem()? is .Some(piece) {
+                        send_reasoning(string_at(piece, "text")?, emit)
+                    }
+                } else { send_text(string_at(part, "text")?, emit) }
+            },
+            _ => {},
+        }
+    }
+    let refusal = string_at(delta, "refusal")?
+    if !refusal.is_empty() {
+        f.refused = true
+        send_text(refusal, emit)
+    }
+    let .Some(calls) = delta.opt_field("tool_calls")? else { return }
+    if calls.kind()? != .Array { return }
+    while calls.next_elem()? is .Some(call) {
+        let id = string_at(call, "id")?
+        // Without an index, an id starts a new call and anything else belongs to the last one.
+        let count = f.tools.len()
+        let index = call.opt_u64("index")? ?? (if id.is_empty() && count > 0 { count - 1 } else { count })
+        let name = ""
+        let input = ""
+        if object(call, "function")? is .Some(function) {
+            name = string_at(function, "name")?
+            input = string_at(function, "arguments")?
+        }
+        if f.tools.contains(index) {
+            let _ = f.tools.modify(index) { mut tool =>
+                if tool.id.is_empty() { tool.id = id.clone() }
+                if tool.name.is_empty() { tool.name = name.clone() }
+                tool.input.push(input)
+            }
+        } else { f.tools.insert(index, OpenTool { id, name, input }) }
+    }
+}
+
+priv fn read_completions_usage(usage: std.json.Cursor) -> Usage fails { std.json.Bad } {
+    let out = Usage { input: usage.opt_u64("prompt_tokens")? ?? 0, output: usage.opt_u64("completion_tokens")? ?? 0 }
+    if object(usage, "prompt_tokens_details")? is .Some(details) {
+        out.cache_read = details.opt_u64("cached_tokens")? ?? 0
+        out.cache_write = details.opt_u64("cache_write_tokens")? ?? 0
+    }
+    if object(usage, "completion_tokens_details")? is .Some(details) { out.reasoning = details.opt_u64("reasoning_tokens")? }
+    out
+}
