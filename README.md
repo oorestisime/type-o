@@ -1,6 +1,6 @@
 # Type O
 
-**The AI SDK, in [Blood](https://blood-lang.org).** One type. Works with every model.
+**The AI SDK, in [Blood](https://blood-lang.org).** Compatible with every type.
 
 Type O is the universal donor: the blood type that works with everyone. This is a library for calling
 AI models from Blood, with one interface over different providers.
