@@ -25,7 +25,7 @@ packages underneath reach the network and read your system's certificates.
     deps: [
         Dep {
             name: "ai"
-            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "d04b4a21541327751c010e029326e7089b8c7fee", path: "ai" }
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b69d0a8c1b0955e4546997bc707ebf74087f369e", path: "ai" }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
@@ -61,13 +61,76 @@ pub fn main() fails { ai.Error, std.sys.IoError } {
 }
 ```
 
-`run` calls the tools until the model is done. To show an answer as it's written, use `send`:
+`run` calls the tools until the model is done. Without tools, use `send`, which also shows the answer as
+it's written:
 
 ```blood
 let answer = chat.send(model) { event =>
     if event is .Text { text } { std.sys.Stdio.write_out(text) ?? {} }
 }?
 ```
+
+### Agents
+
+`run_with` is `run` with live output: it passes on the text as it's written and each tool call as it's made.
+Its tools return an `ai.Output`, which can hold pictures and PDFs too, so an agent can look at its own
+screen:
+
+```blood
+let seen = chat.run_with<Tool>(model, { event =>
+    match event {
+        .Text { text } => std.sys.Stdio.write_out(text) ?? {},
+        .ToolCall { name, input, .. } => std.sys.Stdio.write_out("[$name $input]\n") ?? {},
+        _ => {},
+    }
+}) { move tool =>
+    match tool { .Weather { city } => ai.Output { text: city, files: [ai.Image.file("sky.png")?] } }
+}?
+```
+
+Models often ask for several tools at once. `run_together` runs those at the same time, up to one per
+processor core. The compiler refuses a handler that isn't safe to run that way:
+
+```blood
+let both = chat.run_together<Tool>(model, { _ => {} }) { tool =>
+    match tool { .Weather { city } => ai.Output { text: "$city: sunny" } }
+}?
+```
+
+To stop and carry on later, even after a restart, save the chat as text:
+
+```blood
+let saved = std.json.encode(chat)
+let later = std.json.decode<ai.Chat>(saved)?
+```
+
+A saved chat holds everything said in it, including pictures, so keep it as safe as the conversation.
+
+### MCP servers
+
+Use the tools of an [MCP](https://modelcontextprotocol.io) server that runs on your computer:
+
+```blood
+let files = ai.Mcp.start("npx", ["-y", "@modelcontextprotocol/server-filesystem", "."], [])?
+defer ai.Mcp.close(move files)
+let found = chat.run_tools(model, files.tools(), { _ => {} }) { call => files.call(call)? }?
+```
+
+To offer your own tools as well, add them to the list and answer those calls with `handle`:
+
+```blood
+let tools = files.tools()
+for own in ai.tools_of<Tool>() { tools.push(own.clone()) }
+let mixed = chat.run_tools(model, tools, { _ => {} }) { call =>
+    if files.has(call) { files.call(call)? } else {
+        call.handle<Tool> { move tool => match tool { .Weather { city } => ai.Output { text: city } } }
+    }
+}?
+```
+
+A server is only given a few basics from your environment, such as `PATH`, and not your API keys. If it
+needs more, pass it in the last list, such as `["GITHUB_TOKEN=$token"]`. Servers reached over the network
+aren't supported yet.
 
 ### Typed answers
 
@@ -105,14 +168,7 @@ Use `ai.Pdf.file` for a PDF, and `Image.new(bytes)` or `Pdf.new(bytes)` for one 
 memory. Files are sent as they are, so shrink big ones first: providers have size limits. xAI doesn't take
 PDFs this way.
 
-Tools can show things as well. Use `run_with` and return an `ai.Output`, and an agent can look at its own
-screen:
-
-```blood
-let seen = chat.run_with<Tool>(model) { move tool =>
-    match tool { .Weather { city } => ai.Output { text: city, files: [ai.Image.file("sky.png")?] } }
-}?
-```
+[Tools](#agents) can show pictures and PDFs as well.
 
 ### Web search
 
@@ -185,7 +241,7 @@ test "it says no" {
 
 ## Not there yet
 
-Other tools that run on the provider's side, such as code execution, and files other than pictures and
+MCP servers over the network, other tools that run on the provider's side, such as code execution, and files other than pictures and
 PDFs. An agent framework and UI components aren't planned.
 
 ## How it's tested
@@ -211,12 +267,15 @@ changed an answer.
 **Sending.** The AI SDK and Type O hold the same conversation with a local server, with a picture, a PDF,
 a tool call, a web search and a typed answer, and we compare the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
 
-To run it all yourself, with Blood 0.0.19 and Node:
+**MCP.** We run five real servers through the AI SDK and Type O, some with the current protocol and some with
+the older one. They offer the same tools and give the same answers.
+
+To run it all yourself, with Blood 0.0.19, Node and [uv](https://docs.astral.sh/uv/):
 
 ```sh
 blood test
 blood build replay.main -o replay-bin
-(cd compare && npm ci && node compare.mjs && node requests.mjs)
+(cd compare && npm ci && node compare.mjs && node requests.mjs && node mcp.mjs)
 for p in anthropic openai xai completions; do ./replay-bin --cut fixtures/$p; done
 ```
 
