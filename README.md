@@ -5,7 +5,8 @@
 Type O is the universal donor: the blood type that works with everyone. This is a library for calling
 AI models from Blood, with one interface over different providers.
 
-> **Status: early.** Claude has held a real conversation through it, tool call included. OpenAI, xAI and
+> **Status: early.** Claude has held a real conversation through it, tool call included, but typed
+> answers have only been tried against the local server. OpenAI, xAI and
 > OpenCode have only been reached with a made-up key, which they correctly refused. OpenAI and xAI are
 > also checked against the AI SDK; OpenCode uses the same format as OpenAI but has no check of its own.
 >
@@ -21,7 +22,7 @@ packages underneath reach the network and read your system's certificates.
     deps: [
         Dep {
             name: "ai"
-            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "b85e15790a03bd81e5153b440491b4135a77ac85", path: "ai" }
+            source: .Git { url: "https://github.com/oorestisime/type-o.git", rev: "664aeb700029dbdc96d945217ef95073cf0d7a32", path: "ai" }
             caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
         }
     ]
@@ -65,6 +66,28 @@ let answer = chat.send(model) { event =>
 }?
 ```
 
+### Typed answers
+
+`ask` gives you a value of your own type instead of text:
+
+```blood
+@derive(std.Json, ai.Schema)
+struct Trip {
+    /// The city's name in English.
+    city: str
+    days: u8
+    /// Only if the traveller mentioned one.
+    budget: Option<u64>
+}
+
+chat.user("Three days in Athens, please.")
+let trip = chat.ask<Trip>(model)?
+```
+
+It works for structs, enums without fields, lists and plain values. The provider is made to follow the
+type, including `null` for an optional field. If the model refuses, is cut short or breaks a number limit,
+you get an `ai.Error.WrongShape` with what it said.
+
 There's a complete program in [`example`](example/main.blood).
 
 ### Providers
@@ -98,7 +121,7 @@ test "it says no" {
 
 ## Not there yet
 
-Typed answers, images and files, a thinking-effort setting, Anthropic's prompt caching, tools that run on
+Images and files, a thinking-effort setting, Anthropic's prompt caching, tools that run on
 the provider's side, and OpenAI's older Chat Completions format, which many smaller providers use. An agent
 framework and UI components aren't planned.
 
@@ -121,8 +144,8 @@ those as `Skipped` instead of dropping them silently.
 Networks cut streams anywhere, so each one is also replayed in pieces: 767,693 different cuts, and none
 changed an answer.
 
-**Sending.** The AI SDK and Type O hold the same tool-using conversation with a local server, and we compare
-the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
+**Sending.** The AI SDK and Type O hold the same conversation with a local server, with a tool call and a
+typed answer, and we compare the requests. The few intended differences are listed in [`requests.mjs`](compare/requests.mjs).
 
 To run it all yourself, with Blood 0.0.19 and Node:
 
