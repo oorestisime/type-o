@@ -1,6 +1,8 @@
-/// A conversation with a model.
+/// A conversation with a model. `std.json.encode` turns one into text you can save, and
+/// `std.json.decode<ai.Chat>` picks it up again.
 namespace ai
 
+@derive(Eq, Show, std.Json)
 pub struct Chat {
     /// Standing instructions for the model.
     pub system: str = ""
@@ -24,7 +26,7 @@ pub struct Chat {
     pub usage: Usage = Usage {}
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub enum Message {
     User { text: str, files: Vec<Attachment> },
     Assistant { parts: Vec<Part> },
@@ -33,7 +35,7 @@ pub enum Message {
 }
 
 /// A piece of the model's answer, as it has to be sent back.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub enum Part {
     Text { text: str },
     /// Thinking or a web search, in the provider's own JSON.
@@ -41,14 +43,19 @@ pub enum Part {
     ToolCall { id: str, name: str, input: str },
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct ToolResult { pub id: str, pub output: str, pub failed: bool = false, pub files: Vec<Attachment> = [] }
 
-/// What a tool tells and shows the model.
-pub struct Output { pub text: str = "", pub files: Vec<Attachment> = [] }
+/// What a tool tells and shows the model. `failed` marks it as a problem the model should react to.
+@derive(Eq, Show)
+pub struct Output { pub text: str = "", pub files: Vec<Attachment> = [], pub failed: bool = false }
+
+/// A tool the model wants run. `input` is JSON text.
+@derive(Eq, Show)
+pub struct Call { pub id: str, pub name: str, pub input: str }
 
 /// How hard the model thinks. More costs more and takes longer. Not every model knows every level.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Effort { Low, Medium, High, XHigh, Max }
 
 @derive(Eq, Show)
@@ -135,48 +142,118 @@ pub fn Chat.ask<T: Schema + std.Json>(mut chat: Chat, model: Model) -> T needs {
 
 /// Asks for an answer and runs the tools the model calls until it is done. `handle` gets each call
 /// and returns what to tell the model. If `handle` fails, so does `run`: to let the model react to a
-/// problem, return a description of it instead. `usage` and `sources` cover
-/// every step.
+/// problem, return a description of it instead. `usage` and `sources` cover every step.
+///
+/// If anything fails, the steps already finished stay in the conversation, so you can `run` again.
 pub fn Chat.run<T: Toolset + std.Json>(mut chat: Chat, model: Model, handle: |move T| -> str fails E) -> Answer
     needs { Models }
     fails { Error, E } {
-    chat.run_with<T>(model) { move tool => Output { text: handle(move tool)? } }?
+    chat.run_with<T>(model, { _ => {} }) { move tool => Output { text: handle(move tool)? } }?
 }
 
-/// Like `run`, for tools that can also show the model pictures or PDFs, such as a screenshot.
-pub fn Chat.run_with<T: Toolset + std.Json>(mut chat: Chat, model: Model, handle: |move T| -> Output fails E) -> Answer
+/// Like `run`, but passes on each piece of every answer as it arrives, as `send` does. The tools can
+/// also show the model pictures or PDFs, such as a screenshot.
+pub fn Chat.run_with<T: Toolset + std.Json>(mut chat: Chat, model: Model, emit: |Event|, handle: |move T| -> Output fails E) -> Answer
     needs { Models }
     fails { Error, E } {
+    chat.run_tools(model, tools_of<T>(), emit) { call => call.handle<T>(handle)? }?
+}
+
+/// Like `run_with`, but when the model asks for several tools at once, they run at the same time.
+/// `handle` runs on several threads, so it can't change anything outside itself, and it can't fail:
+/// return an `Output` with `failed: true` to tell the model about a problem.
+pub fn Chat.run_together<T: Toolset + std.Json>(mut chat: Chat, model: Model, emit: |Event|, handle: |T| -> Output from {}) -> Answer
+    needs { Models, std.tasks.Tasks }
+    fails { Error } {
     chat.tools = tools_of<T>()
-    let usage = Usage {}
-    let sources: Vec<Source> = []
+    let answer = Answer {}
     for _ in 0..chat.max_steps {
-        let answer = chat.send(model) { _ => {} }?
-        usage.add(answer.usage)
-        for s in answer.sources { add_source(mut sources, s) }
-        if answer.stop != .ToolCalls {
-            answer.usage = usage
-            answer.sources = sources
-            return answer
+        let calls = chat.next_calls(model, emit, mut answer)?
+        if calls.is_empty() { return answer }
+        let tools: Vec<T> = []
+        // For each call, what the model got wrong; the rest are in `tools`, in the same order.
+        let wrong: Vec<Option<Output>> = []
+        for call in calls {
+            let read: Result<T, std.json.Bad> = try tool_call<T>(call.name, call.input)
+            match move read {
+                .Ok(tool) => { tools.push(tool)
+                    wrong.push(.None) },
+                .Err(bad) => wrong.push(.Some(wrong_input(call, bad))),
+            }
         }
-        let results: Vec<ToolResult> = []
-        for part in answer.parts {
-            let .ToolCall { id, name, input } = part else { continue }
-            let call: Result<T, std.json.Bad> = try tool_call<T>(name, input)
-            results.push(match move call {
-                .Ok(tool) => {
-                    let Output { text, files } = handle(move tool)?
-                    ToolResult { id: id.clone(), output: text, files }
-                },
-                .Err(bad) => ToolResult {
-                    id: id.clone(), failed: true,
-                    output: "No tool `$name` takes this input. Check the name and the schema. ($bad)",
-                },
-            })
+        let done = std.tasks.par_map(tools, handle)
+        let next: u64 = 0
+        let outputs: Vec<Output> = []
+        for one in move wrong {
+            if move one is .Some(output) { outputs.push(output) } else {
+                outputs.push(std.mem.replace<Output>(mut done[next], Output {}))
+                next += 1
+            }
         }
-        chat.messages.push(.Tools { results })
+        chat.add_results(answer.parts, calls, move outputs)
     }
     fail .TooManySteps
+}
+
+/// Like `run_with`, for tools that aren't in an enum, such as those of an `Mcp` server. To offer
+/// your own as well, add `tools_of<T>()` to `tools` and answer them with `Call.handle<T>`.
+pub fn Chat.run_tools(mut chat: Chat, model: Model, move tools: Vec<ToolSpec>, emit: |Event|, handle: |Call| -> Output fails E) -> Answer
+    needs { Models }
+    fails { Error, E } {
+    chat.tools = tools
+    let answer = Answer {}
+    for _ in 0..chat.max_steps {
+        let calls = chat.next_calls(model, emit, mut answer)?
+        if calls.is_empty() { return answer }
+        let outputs: Vec<Output> = []
+        for call in calls { outputs.push(handle(call)?) }
+        chat.add_results(answer.parts, calls, move outputs)
+    }
+    fail .TooManySteps
+}
+
+/// Runs `f` on the call as a value of your enum. If the model got the input wrong, it hears about
+/// that instead.
+pub fn Call.handle<T: Toolset + std.Json>(call: Call, f: |move T| -> Output fails E) -> Output fails { E } {
+    let read: Result<T, std.json.Bad> = try tool_call<T>(call.name, call.input)
+    match move read {
+        .Ok(tool) => f(move tool)?,
+        .Err(bad) => wrong_input(call, bad),
+    }
+}
+
+priv fn wrong_input(call: Call, bad: std.json.Bad) -> Output {
+    Output { failed: true, text: "No tool `${call.name}` takes this input. Check the name and the schema. ($bad)" }
+}
+
+/// Asks for the next answer and returns the tools it calls; none means it is done. `answer` becomes that
+/// answer, with the `usage` and `sources` of every step so far. An answer with calls stays out of the
+/// conversation until `add_results`, because providers refuse one with a call nobody answered.
+priv fn Chat.next_calls(mut chat: Chat, model: Model, emit: |Event|, mut answer: Answer) -> Vec<Call> needs { Models } fails { Error } {
+    let next = chat.send(model, emit)?
+    next.usage.add(answer.usage)
+    let sources = std.mem.replace<Vec<Source>>(mut answer.sources, [])
+    for s in next.sources { add_source(mut sources, s) }
+    next.sources = sources
+    let calls: Vec<Call> = []
+    if next.stop == .ToolCalls {
+        for part in next.parts {
+            if part is .ToolCall { id, name, input } { calls.push(Call { id: id.clone(), name: name.clone(), input: input.clone() }) }
+        }
+        if !calls.is_empty() { chat.messages.truncate(chat.messages.len() - 1) }
+    }
+    answer = next
+    calls
+}
+
+priv fn Chat.add_results(mut chat: Chat, parts: Vec<Part>, calls: Vec<Call>, move outputs: Vec<Output>) {
+    let results: Vec<ToolResult> = []
+    for i in 0..calls.len() {
+        let Output { text, files, failed } = std.mem.replace<Output>(mut outputs[i], Output {})
+        results.push(ToolResult { id: calls[i].id.clone(), output: text, failed, files })
+    }
+    chat.messages.push(.Assistant { parts: parts.clone() })
+    chat.messages.push(.Tools { results })
 }
 
 pub fn Usage.add(mut total: Usage, more: Usage) {

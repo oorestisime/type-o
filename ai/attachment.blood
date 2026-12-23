@@ -2,7 +2,7 @@
 namespace ai
 
 /// A picture or a PDF. Providers set their own size limits; Type O sends it as it is.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Attachment {
     priv kind: str
     /// Base64, as every provider takes it.

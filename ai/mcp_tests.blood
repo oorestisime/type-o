@@ -1,0 +1,78 @@
+namespace ai
+
+/// A server that waits for a line and then prints one, for each of `lines`.
+priv fn start_fake(lines: [str]) -> Mcp needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { Error } {
+    let args: Vec<str> = ["-c", r#"for reply; do read -r ask; printf '%s\n' "$reply"; done; read -r ask; echo "gave up: $LEFT" >&2; exit 3"#, "sh"]
+    for line in lines { args.push(line.clone()) }
+    Mcp.start("sh", args, ["LEFT=out of paper"])?
+}
+
+priv fn a_call(name: str, input: str) -> Call { Call { id: "1", name: name.clone(), input: input.clone() } }
+
+test "a server without a handshake" {
+    provide { std.sys.Host } {
+        let server = start_fake([
+            r#"{"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"a.b","description":"Does it","inputSchema":{"type":"object"}}],"nextCursor":"p2"}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"c","inputSchema":{"type":"object","properties":{"x":{}}}}]}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"one"},{"type":"image","data":"iVBORw0KGgo=","mimeType":"image/png"},{"type":"text","text":"two"}]}}"#,
+        ])?
+        defer Mcp.close(move server)
+        assert server.tools() == [
+            ToolSpec { name: "a_b", about: "Does it", schema: r#"{"properties":{},"type":"object"}"# },
+            ToolSpec { name: "c", about: "", schema: r#"{"type":"object","properties":{"x":{}}}"# },
+        ]
+        assert server.has(a_call("a_b", "{}")) && !server.has(a_call("a.b", "{}"))
+        assert server.call(a_call("a_b", "{\n}"))? == Output { text: "one\ntwo", files: [Image.new(b"\x89PNG\r\n\x1a\n")?] }
+        // Nothing left to say, so it stops.
+        let why: Option<Error> = try { let _ = server.call(a_call("c", "{}"))?
+            .None } catch { e => .Some(e) }
+        assert why == .Some(Error.Server { why: "it stopped, saying: gave up: out of paper" })
+    }
+}
+
+test "an older server, which also prints other things" {
+    provide { std.sys.Host } {
+        // The empty line is for the notification that ends the handshake.
+        let server = start_fake([
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"not yet"}}"#,
+            "Starting up...\n{\"id\":1,\"result\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"protocolVersion\":\"2025-06-18\"}}",
+            "",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"tools\":[]}}",
+            r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"Unknown tool"}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"no such file"}],"isError":true}}"#,
+        ])?
+        defer Mcp.close(move server)
+        assert server.call(a_call("x", "{}"))? == Output { failed: true, text: "Unknown tool" }
+        assert server.call(a_call("x", "{}"))? == Output { failed: true, text: "no such file" }
+        assert server.call(a_call("x", "[]"))?.failed
+    }
+}
+
+test "a slow tool is given up on, and its late answer is ignored" {
+    provide { std.sys.Host } {
+        let server = Mcp.start("sh", ["-c", r#"
+            say() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+            read -r ask; say 1 '{"supportedVersions":["2026-07-28"]}'
+            read -r ask; say 2 '{"tools":[]}'
+            read -r ask; read -r cancel; say 3 '{"content":[{"type":"text","text":"late"}]}'
+            read -r ask; say 4 "{\"content\":[{\"type\":\"text\",\"text\":\"$(echo "$cancel" | grep -c 'cancelled.*3')\"}]}"
+            read -r ask
+        "#], [])?
+        defer Mcp.close(move server)
+        server.timeout_ms = 200
+        assert server.call(a_call("x", "{}"))?.failed
+        server.timeout_ms = 5_000
+        assert server.call(a_call("x", "{}"))? == Output { text: "1" }
+    }
+}
+
+test "a program that isn't there, and one that isn't a server" {
+    provide { std.sys.Host } {
+        for (program, arg) in [("no-such-program-here", ""), ("true", ""), ("cat", "--no-such-option")] {
+            let why: Option<Error> = try { Mcp.close(Mcp.start(program, [arg.clone()], [])?)
+                .None } catch { e => .Some(e) }
+            assert why is .Some(.Server { .. })
+        }
+    }
+}

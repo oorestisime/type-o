@@ -1,0 +1,266 @@
+/// Tools from MCP servers: programs that offer tools to any AI app.
+/// Protocol: https://modelcontextprotocol.io/specification
+namespace ai
+
+/// A running MCP server, started as a program on this computer. Give `tools` to `Chat.run_tools`, and
+/// hand each call to `call`.
+pub struct Mcp {
+    /// How long to wait for an answer.
+    pub timeout_ms: u64 = 60_000
+    priv child: std.sys.PipeChild
+    /// What the server has written that hasn't been read as a message yet.
+    priv unread: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv last_id: u64 = 0
+    /// Sent with every request to a server that speaks the 2026 protocol. Empty for older ones.
+    priv meta: str = ""
+    priv offered: Vec<ToolSpec> = []
+    /// The server's own name for each of `offered`.
+    priv real_names: Vec<str> = []
+}
+
+/// The protocol without a handshake, and the last one with it.
+priv const MCP_MODERN: str = "2026-07-28"
+priv const MCP_LEGACY: str = "2025-11-25"
+priv const MCP_CLIENT: str = "{\"name\":\"type-o\",\"version\":\"0.0.1\"}"
+
+/// What an MCP server's program gets to see of your environment. Your API keys aren't among them.
+priv const SAFE_VARS: [str; 17] = [
+    "HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER",
+    "APPDATA", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PROCESSOR_ARCHITECTURE", "SYSTEMDRIVE", "SYSTEMROOT",
+    "TEMP", "USERNAME", "USERPROFILE", "PATHEXT",
+]
+
+/// The answer to one request.
+priv enum Reply { Result { json: str }, Refused { code: i64, message: str }, Silence }
+
+/// Starts a server and asks it for its tools. It doesn't see your environment, apart from basics such
+/// as `PATH`: list what it needs in `env`, as `NAME=value`. Close it when you're done:
+/// `defer ai.Mcp.close(move server)`.
+pub fn Mcp.start(program: str, args: [str], env: [str]) -> Mcp needs { std.sys.Process, std.sys.Env, std.sys.Clock } fails { Error } {
+    let command = std.sys.command(program)
+    let vars: Vec<str> = []
+    for a in args { command.args.push(a.clone()) }
+    for name in SAFE_VARS {
+        let given = false
+        for e in env { if e.starts_with("$name=") { given = true } }
+        if !given && std.sys.Env.var(name) is .Some(value) { vars.push("$name=$value") }
+    }
+    for e in env { vars.push(e.clone()) }
+    command.env = .Some(vars)
+    let child = try { std.sys.spawn_stdin(command)? } catch { e => fail .Server { why: "can't start $program: $e" } }
+    let server = Mcp { child }
+    try { server.greet()?
+        server.list_tools()? } catch {
+        e => {
+            Mcp.close(move server)
+            fail e
+        },
+    }
+    server
+}
+
+/// The server's tools, as they are described to the model.
+pub fn Mcp.tools(server: Mcp) -> Vec<ToolSpec> { server.offered.clone() }
+
+/// Whether the call is for one of this server's tools.
+pub fn Mcp.has(server: Mcp, call: Call) -> bool {
+    for tool in server.offered { if tool.name == call.name { return true } }
+    false
+}
+
+/// Runs the tool. When the tool fails or takes too long, the model hears about it. This only fails if
+/// the server itself has stopped working.
+pub fn Mcp.call(mut server: Mcp, call: Call) -> Output needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let name = call.name.clone()
+    for i in 0..server.offered.len() { if server.offered[i].name == call.name { name = server.real_names[i].clone() } }
+    if !is_object(call.input) { return Output { failed: true, text: "The input has to be a JSON object." } }
+    match server.request("tools/call", "\"name\":${std.json.encode(name)},\"arguments\":${call.input}", server.timeout_ms)? {
+        .Result { json } => try { mcp_output(json)? } catch { bad => fail .Server { why: "an answer that makes no sense: $bad" } },
+        .Refused { message, .. } => Output { failed: true, text: message },
+        .Silence => {
+            server.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":${server.last_id}}}")?
+            Output { failed: true, text: "The tool didn't answer within ${server.timeout_ms / 1000} seconds." }
+        },
+    }
+}
+
+/// Stops the server.
+pub fn Mcp.close(move server: Mcp) needs { std.sys.Process } {
+    let Mcp { child, .. } = move server
+    std.sys.PipeChild.abort(move child)
+}
+
+/// Finds out which protocol the server speaks, the way the specification asks: try the new one, and
+/// take anything but a clear answer for the old one.
+priv fn Mcp.greet(mut server: Mcp) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    server.meta = "\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":\"$MCP_MODERN\",\"io.modelcontextprotocol/clientCapabilities\":{},\"io.modelcontextprotocol/clientInfo\":$MCP_CLIENT}"
+    // The first start can mean a download, so a slow server isn't taken for an old one too soon.
+    match server.request("server/discover", "", server.timeout_ms / 4)? {
+        .Result { json } => {
+            if !json.contains("\"$MCP_MODERN\"") { fail .Server { why: "it doesn't speak MCP $MCP_MODERN" } }
+            return
+        },
+        .Refused { code: -32022, message } => fail .Server { why: "it doesn't speak MCP $MCP_MODERN: $message" },
+        .Refused { .. } | .Silence => server.meta = "",
+    }
+    match server.request("initialize", "\"protocolVersion\":\"$MCP_LEGACY\",\"capabilities\":{},\"clientInfo\":$MCP_CLIENT", server.timeout_ms)? {
+        .Result { .. } => server.write("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")?,
+        .Refused { message, .. } => fail .Server { why: message },
+        .Silence => fail .Server { why: "it didn't answer within ${server.timeout_ms / 1000} seconds" },
+    }
+}
+
+priv fn Mcp.list_tools(mut server: Mcp) needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    let cursor = ""
+    // The limit is for a server that never stops saying there's more.
+    for _ in 0..100 {
+        let params = if cursor.is_empty() { "" } else { "\"cursor\":${std.json.encode(cursor)}" }
+        match server.request("tools/list", params, server.timeout_ms)? {
+            .Result { json } => cursor = try { mcp_tools(json, mut server.offered, mut server.real_names)? } catch {
+                bad => fail .Server { why: "a tool list that makes no sense: $bad" },
+            },
+            // It may only offer other things than tools.
+            .Refused { code: -32601, .. } => return,
+            .Refused { message, .. } => fail .Server { why: message },
+            .Silence => fail .Server { why: "it didn't list its tools within ${server.timeout_ms / 1000} seconds" },
+        }
+        if cursor.is_empty() { return }
+    }
+}
+
+/// Sends a request and waits for its answer. `params` are the fields inside `params`.
+priv fn Mcp.request(mut server: Mcp, method: str, params: str, wait_ms: u64) -> Reply needs { std.sys.Process, std.sys.Clock } fails { Error } {
+    server.last_id += 1
+    let comma = if params.is_empty() || server.meta.is_empty() { "" } else { "," }
+    server.write("{\"jsonrpc\":\"2.0\",\"id\":${server.last_id},\"method\":\"$method\",\"params\":{$params$comma${server.meta}}}")?
+    let until = std.sys.Clock.now() + wait_ms * 1_000_000
+    // How much of `unread` is known to hold no line break.
+    let seen: u64 = 0
+    loop {
+        let end = seen
+        let bytes = server.unread.view_of()
+        while end < bytes.len() && bytes[end] != 10 { end += 1 }
+        if end == bytes.len() {
+            seen = end
+            let now = std.sys.Clock.now()
+            if now >= until { return .Silence }
+            let more: Result<u64, std.sys.IoError> = try server.child.read_within(mut server.unread, until - now)
+            match move more {
+                .Ok(0) => fail .Server { why: server.last_words() },
+                .Ok(_) => {},
+                .Err(e) => { if e.kind is .TimedOut { return .Silence }
+                    fail .Server { why: "$e" } },
+            }
+            continue
+        }
+        let line = std.text.from_utf8_slice(server.unread.view_range(0, end)) ?? ""
+        server.unread.consume(end + 1)
+        seen = 0
+        // Some servers print other things too. Those lines don't count.
+        let reply = try { server.read(line)? } catch { std.json.Bad { .. } => .None, _ => ? }
+        if move reply is .Some(reply) { return reply }
+    }
+}
+
+/// What one line from the server means for the request being waited for. `.None` when it's about
+/// something else.
+priv fn Mcp.read(mut server: Mcp, line: str) -> Option<Reply> needs { std.sys.Process } fails { std.json.Bad, Error } {
+    let message = std.json.Cursor.new(std.bytes.of_str(line))
+    let .Some(id) = message.opt_field("id")? else { return .None }
+    let id = raw_json(id)?
+    let method = string_at(message, "method")?
+    if !method.is_empty() {
+        // Older servers can ask things too. Only this one has to be answered.
+        let answer = if method == "ping" { "\"result\":{}" } else { "\"error\":{\"code\":-32601,\"message\":\"Not supported\"}" }
+        server.write("{\"jsonrpc\":\"2.0\",\"id\":$id,$answer}")?
+        return .None
+    }
+    // A late answer to something that was given up on.
+    if id != "${server.last_id}" { return .None }
+    if object(message, "error")? is .Some(error) {
+        return .Some(.Refused { code: error.field("code")?.as_i64()?, message: string_at(error, "message")? })
+    }
+    .Some(.Result { json: raw_json(message.field("result")?)? })
+}
+
+priv fn Mcp.write(mut server: Mcp, message: str) needs { std.sys.Process } fails { Error } {
+    // One message per line. JSON only has line breaks between values, where a space does as well.
+    let line = message.replace("\n", " ").replace("\r", " ")
+    line.push("\n")
+    // Without this, writing to a server that has stopped would stop your program too.
+    let guard = try { std.sys.ignore_sigpipe_scoped()? } catch { e => fail .Server { why: "$e" } }
+    let sent: Result<(), std.sys.IoError> = try server.child.write_all(std.bytes.of_str(line))
+    std.sys.SigpipeGuard.restore(move guard)
+    if sent is .Err(_) { fail .Server { why: server.last_words() } }
+}
+
+/// Why the server stopped, in its own words if it left any.
+priv fn Mcp.last_words(mut server: Mcp) -> str needs { std.sys.Process } {
+    let said = std.bytes.Bytes.new()
+    let _ = try server.child.read_stderr_some(mut said)
+    let text = std.bytes.Bytes.into_str_lossy(move said)
+    if text.trim().is_empty() { "it stopped" } else { "it stopped, saying: ${text.trim()}" }
+}
+
+/// Reads one page of a tool list. Returns where the next one starts, or nothing after the last.
+priv fn mcp_tools(json: str, mut tools: Vec<ToolSpec>, mut real_names: Vec<str>) -> str fails { std.json.Bad } {
+    let result = std.json.Cursor.new(std.bytes.of_str(json))
+    let list = result.field("tools")?
+    while list.next_elem()? is .Some(tool) {
+        let real = tool.field("name")?.as_str()?
+        // Providers only take these characters, while MCP also has dots.
+        let name = ""
+        for b in std.bytes.of_str(real) {
+            let fine = b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 95 || b == 45
+            name.push(if fine { std.text.from_utf8_slice([b]) ?? "_" } else { "_" })
+        }
+        let input = tool.field("inputSchema")?
+        let schema = raw_json(input)?
+        // OpenAI refuses an object that doesn't list its fields.
+        if input.opt_field("properties")? is .None {
+            let fields = input
+            let comma = if fields.next_field()? is .Some(_) { "," } else { "" }
+            schema = "{\"properties\":{}$comma${schema.trim().strip_prefix("{") ?? "}"}"
+        }
+        tools.push(ToolSpec { name, about: string_at(tool, "description")?, schema })
+        real_names.push(real)
+    }
+    string_at(result, "nextCursor")?
+}
+
+priv fn mcp_output(json: str) -> Output fails { std.json.Bad } {
+    let result = std.json.Cursor.new(std.bytes.of_str(json))
+    if string_at(result, "resultType")? == "input_required" {
+        return Output { failed: true, text: "This tool needs an answer from a person, which isn't possible here." }
+    }
+    let out = Output {}
+    if result.opt_field("isError")? is .Some(failed) { out.failed = failed.as_bool()? }
+    let .Some(content) = result.opt_field("content")? else {
+        out.text = json.clone()
+        return out
+    }
+    let texts: Vec<str> = []
+    while content.next_elem()? is .Some(part) {
+        match string_at(part, "type")? {
+            "text" => texts.push(string_at(part, "text")?),
+            "image" => {
+                let bytes = std.buf.new<u8>()
+                let picture: Option<Attachment> = try {
+                    std.enc.base64_decode(std.bytes.of_str(string_at(part, "data")?), .Standard, mut bytes)?
+                    .Some(Image.new(std.buf.view_of(bytes))?)
+                } catch { _ => .None }
+                match move picture {
+                    .Some(picture) => out.files.push(picture),
+                    .None => texts.push("(a picture in a format that can't be shown)"),
+                }
+            },
+            // Links, sound and embedded files: the model gets the JSON.
+            _ => texts.push(raw_json(part)?),
+        }
+    }
+    for text in texts {
+        if !out.text.is_empty() { out.text.push("\n") }
+        out.text.push(text)
+    }
+    out
+}

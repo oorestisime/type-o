@@ -27,7 +27,7 @@ pub enum Event {
 pub enum Stop { End, ToolCalls, Length, Refused, Failed, Paused, Other }
 
 /// Tokens used. `input` includes the cached ones.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Usage {
     pub input: u64 = 0
     pub cache_read: u64 = 0
@@ -53,6 +53,8 @@ pub enum Error {
     /// The model answered, but not with the type `ask` wanted: it refused, was cut short, or broke a
     /// rule the provider doesn't enforce. `text` is what it said.
     WrongShape { stop: Stop, text: str, why: str },
+    /// An MCP server didn't start, stopped, or said something that makes no sense.
+    Server { why: str },
     /// The model was still calling tools after `Chat.max_steps` answers.
     TooManySteps,
 }

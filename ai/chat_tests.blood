@@ -210,3 +210,57 @@ test "ask can search first and say so" {
         assert chat.ask<u64>(model())? == 3
     }
 }
+
+test "a failed tool leaves the conversation ready to run again" {
+    let call: Vec<Event> = [.ToolCall { id: "1", name: "Weather", input: r#"{"city":"Athens"}"# }, done(.ToolCalls)]
+    provide { Fake([move call, [.Text { text: "Sunny!" }, done(.End)]]) } {
+        let chat = Chat.new("")
+        chat.user("Umbrella?")
+        let failed: Option<str> = try { chat.run<Tool>(model()) { move _ => fail Error.Interrupted }?.text }
+        assert failed is .None && chat.messages.len() == 1
+        assert chat.run<Tool>(model()) { move _ => "sunny" }?.text == "Sunny!"
+    }
+}
+
+test "run_with passes on every step, and tools together keep their order" {
+    let script: Vec<Vec<Event>> = [
+        [
+            .ToolCall { id: "1", name: "Weather", input: r#"{"city":"Athens"}"# },
+            .ToolCall { id: "2", name: "Weather", input: "{}" },
+            .ToolCall { id: "3", name: "Weather", input: r#"{"city":"Oslo"}"# },
+            done(.ToolCalls),
+        ],
+        [.Text { text: "Pack both." }, done(.End)],
+    ]
+    let expected: Vec<Event> = []
+    for turn in script { for event in turn { expected.push(event.clone()) } }
+    provide { Fake(move script), std.tasks.PoolTasks } {
+        let chat = Chat.new("")
+        chat.user("What do I pack?")
+        let again = std.json.decode<Chat>(std.json.encode(chat))?
+        let heard: Vec<Event> = []
+        let _ = chat.run_with<Tool>(model(), { event => heard.push(event.clone()) }) { move tool =>
+            match tool { .Weather { city } => Output { text: city } }
+        }?
+        assert heard == expected
+        let answer = again.run_together<Tool>(model(), { _ => {} }) { tool =>
+            match tool { .Weather { city } => Output { text: city.clone() } }
+        }?
+        assert answer.text == "Pack both."
+        assert again == chat
+        let .Tools { results } = again.messages[2] else { fail Error.Interrupted }
+        assert results[0].output == "Athens" && results[1].failed && results[2].output == "Oslo"
+    }
+}
+
+test "a saved chat comes back the same, with everything in it" {
+    let chat = Chat { system: "Say \"hi\"\n", effort: .Some(.XHigh), max_tokens: .Some(9), web_search: true, tools: tools_of<Tool>() }
+    chat.user_with("Αθήνα ☂", [Image.new(b"\x89PNG\r\n\x1a\nrest")?, Pdf.new(b"%PDF-1.7")?])
+    chat.messages.push(.Assistant { parts: [.Sealed { block: r#"{"type":"thinking"}"# }, .ToolCall { id: "1", name: "Weather", input: "{}" }] })
+    chat.messages.push(.Tools { results: [ToolResult { id: "1", output: "x", failed: true }] })
+    chat.usage = Usage { input: 1, reasoning: .Some(2) }
+    assert std.json.decode<Chat>(std.json.encode(chat))? == chat
+    // One saved by an older version, before some of the fields existed.
+    let old = std.json.decode<Chat>(r#"{"system":"a","messages":[]}"#)?
+    assert old == Chat.new("a")
+}

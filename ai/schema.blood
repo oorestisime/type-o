@@ -20,7 +20,7 @@ pub trait Toolset {
 }
 
 /// A tool as it is described to the model.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct ToolSpec {
     pub name: str
     pub about: str

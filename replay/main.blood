@@ -67,7 +67,7 @@ priv fn answer<F: ai.Format>(file: str, body: [u8], first: u64, step: u64) -> An
         ai.Error.Provider { kind, .. } => out.error = "provider: $kind",
         ai.Error.Garbled { why } => out.error = "garbled: $why",
         ai.Error.Interrupted => out.error = "interrupted",
-        ai.Error.Setup { .. } | ai.Error.Network { .. } | ai.Error.WrongShape { .. } | ai.Error.TooManySteps => out.error = "unexpected",
+        ai.Error.Setup { .. } | ai.Error.Network { .. } | ai.Error.WrongShape { .. } | ai.Error.Server { .. } | ai.Error.TooManySteps => out.error = "unexpected",
     }
     out
 }
@@ -156,7 +156,7 @@ priv fn call(provider: str, url: str) -> str needs { ai.Models } {
         // xAI only takes PDFs that were uploaded before.
         if provider != "xai" { files.push(ai.Pdf.new(b"%PDF-1.7\n\xff")?) }
         chat.user_with("Umbrella in Αθήνα?\n☂", files)
-        let answer = chat.run_with<Tool>(model) { move tool =>
+        let answer = chat.run_with<Tool>(model, { _ => {} }) { move tool =>
             match tool { .Weather { city, .. } => ai.Output {
                 text: "sunny in $city",
                 // Chat Completions has no way to say this that the AI SDK shares.
@@ -170,11 +170,45 @@ priv fn call(provider: str, url: str) -> str needs { ai.Models } {
     } catch { e => "$e" }
 }
 
+@derive(std.Json)
+priv struct McpCall { name: str, input: str }
+
+@derive(std.Json)
+priv struct McpResult { text: str, failed: bool, files: Vec<str> }
+
+@derive(std.Json)
+priv struct McpReport { tools: Vec<ai.ToolSpec>, results: Vec<McpResult> }
+
+/// Starts the MCP server given by the arguments after the second, and makes the calls in the second.
+priv fn try_mcp() needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { ai.Error } {
+    let calls = std.json.decode<Vec<McpCall>>(std.sys.Env.arg(1) ?? "[]") ?? []
+    let args: Vec<str> = []
+    let at: u64 = 3
+    while std.sys.Env.arg(at) is .Some(arg) {
+        args.push(arg)
+        at += 1
+    }
+    let server = ai.Mcp.start(std.sys.Env.arg(2) ?? "", args, [])?
+    defer ai.Mcp.close(move server)
+    let results: Vec<McpResult> = []
+    for call in calls {
+        let out = server.call(ai.Call { id: "", name: call.name.clone(), input: call.input.clone() })?
+        results.push(McpResult { text: out.text, failed: out.failed, files: out.files.map { file => "$file" } })
+    }
+    std.sys.Stdio.write_out("${std.json.encode(McpReport { tools: server.tools(), results })}\n") ?? {}
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
         let cutting = args.contains("--cut")
         let dir = args[args.len() - 1].clone()
+        if args.contains("--mcp") {
+            let failed: Option<str> = try { try_mcp()?
+                .None } catch { e => .Some("$e") }
+            if failed is .Some(why) { std.sys.Stdio.eprintln(why) }
+            return if failed is .Some(_) { 1 } else { 0 }
+        }
         if args.contains("--call") {
             let said = provide { http.DnsLookup, http.TlsNone, ai.Live, ai.Retry } { call(args[args.len() - 2], dir) }
             std.sys.Stdio.eprintln(said)

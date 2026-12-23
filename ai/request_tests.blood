@@ -16,7 +16,7 @@ test "a tool can show a picture, in every format" {
     let png = Image.new(b"\x89PNG\r\n\x1a\n")?
     let shots: u64 = 0
     provide { Fake(move script) } {
-        let answer = chat.run_with<Camera>(anthropic("m", "k")) { move _ =>
+        let answer = chat.run_with<Camera>(anthropic("m", "k"), { _ => {} }) { move _ =>
             shots += 1
             Output { text: if shots == 1 { "Here." } else { "" }, files: [png.clone()] }
         }?

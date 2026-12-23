@@ -18,8 +18,9 @@ pub layer Live: Models needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Cloc
     }
 }
 
-/// Everything `main` needs to call models: the network, encryption, `Live` and `Retry`.
-pub bundle Host = { std.sys.Host, http.DnsLookup, http.tls.Live, Live, Retry }
+/// Everything `main` needs to call models: the network, encryption, threads for `run_together`, `Live`
+/// and `Retry`.
+pub bundle Host = { std.sys.Host, http.DnsLookup, http.tls.Live, std.tasks.PoolTasks, Live, Retry }
 
 /// Answers from a script, for tests. The first list is the first answer in a conversation, and so on.
 pub layer Fake(move answers: Vec<Vec<Event>>): Models {
@@ -70,7 +71,7 @@ pub fn Error.is_temporary(error: Error) -> bool {
                 || kind == "server_error" || kind == "rate_limit_exceeded"
         },
         .Network { .. } | .Interrupted => true,
-        .Setup { .. } | .Garbled { .. } | .WrongShape { .. } | .TooManySteps => false,
+        .Setup { .. } | .Server { .. } | .Garbled { .. } | .WrongShape { .. } | .TooManySteps => false,
     }
 }
 
