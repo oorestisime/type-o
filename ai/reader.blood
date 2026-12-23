@@ -49,6 +49,24 @@ priv fn send_source(citation: std.json.Cursor, emit: |move Event|) fails { std.j
     if !url.is_empty() { emit(.Source { url, title: string_at(citation, "title")? }) }
 }
 
+/// `query` is a search as the provider describes it: the words, or the page it opened.
+priv fn send_search(query: std.json.Cursor, emit: |move Event|) fails { std.json.Bad } {
+    let sent = false
+    if query.opt_field("queries")? is .Some(all) {
+        if all.kind()? == .Array {
+            while all.next_elem()? is .Some(one) {
+                sent = true
+                emit(.Search { what: one.as_str()? })
+            }
+        }
+    }
+    if sent { return }
+    for name in ["query", "url"] {
+        let what = string_at(query, name)?
+        if !what.is_empty() { emit(.Search { what }) }
+    }
+}
+
 /// A field that is text; missing, null and anything else are all empty.
 priv fn string_at(from: std.json.Cursor, name: str) -> str fails { std.json.Bad } {
     let .Some(value) = from.opt_field(name)? else { return "" }

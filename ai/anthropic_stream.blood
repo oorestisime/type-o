@@ -61,6 +61,7 @@ impl Format for Anthropic {
                 close_tool(mut f, index, emit)
                 if f.searches.remove(index) is .Some(search) {
                     let input = if is_object(search.input) { search.input } else { "{}" }
+                    send_search(std.json.Cursor.new(std.bytes.of_str(input)), emit)?
                     emit(.Sealed { block: "{\"type\":\"server_tool_use\",\"id\":${std.json.encode(search.id)},\"name\":\"web_search\",\"input\":$input}" })
                 }
                 if f.thoughts.remove(index) is .Some(thought) {

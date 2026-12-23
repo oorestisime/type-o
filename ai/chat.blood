@@ -280,7 +280,7 @@ priv fn add_event(mut answer: Answer, mut open: str, move event: Event) {
             answer.usage = usage
         },
         .Source { url, title } => add_source(mut answer.sources, Source { url, title }),
-        .Reasoning { .. } | .Skipped { .. } => {},
+        .Reasoning { .. } | .Search { .. } | .Skipped { .. } => {},
     }
 }
 

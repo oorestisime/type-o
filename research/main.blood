@@ -2,13 +2,6 @@
 /// ask more. The answer goes to standard output and the rest to standard error, so `> notes.md` works.
 namespace research
 
-/// The parts we show of a search, in the words of either provider. Everything else is skipped.
-@derive(std.Json)
-priv struct Search { input: Query = Query {}, action: Query = Query {} }
-
-@derive(std.Json)
-priv struct Query { query: str = "", url: str = "" }
-
 priv fn rules(today: str, model: ai.Model) -> str {
     // GPT links its sources in the text by itself.
     let cite = if model.api == .Messages { " After each fact, put the site it came from in brackets, like (nodejs.org)." } else { "" }
@@ -23,12 +16,7 @@ priv fn research(mut chat: ai.Chat, model: ai.Model, question: str) needs { ai.M
     let answer = chat.send(model) { event =>
         match event {
             .Text { text } => std.sys.Stdio.write_out(text) ?? {},
-            .Sealed { block } => {
-                let search = std.json.decode<Search>(block) ?? Search {}
-                for step in [search.input.query, search.action.query, search.action.url] {
-                    if !step.is_empty() { std.sys.Stdio.eprintln("  looking at: $step") }
-                }
-            },
+            .Search { what } => std.sys.Stdio.eprintln("  looking at: $what"),
             _ => {},
         }
     }?

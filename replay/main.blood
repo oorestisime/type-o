@@ -30,6 +30,7 @@ priv fn add(mut parts: Vec<Part>, move event: ai.Event) {
             parts.push(Part { kind: "tool-call", id: id.clone(), name: name.clone(), input: input.clone() })
         },
         .Sealed { block } => parts.push(Part { kind: "sealed", text: block.clone() }),
+        .Search { what } => parts.push(Part { kind: "search", text: what.clone() }),
         .Source { url, title } => parts.push(Part { kind: "source", text: url.clone(), name: title.clone() }),
         .Skipped { kind } => parts.push(Part { kind: "skipped", name: kind.clone() }),
         .Done { stop, usage } => {

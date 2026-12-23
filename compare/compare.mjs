@@ -29,11 +29,11 @@ async function reference(provider, file) {
   const body = lines.map(line => `data: ${line}\n\n`).join('')
   const fetch = async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } })
   const model = MODELS[provider]({ apiKey: 'unused', fetch })
-  const parts = [], beyond = new Set(), seals = new Set(), sources = new Set()
+  const parts = [], beyond = new Set(), seals = new Set(), sources = new Set(), searches = []
   let stream
   try {
     ({ stream } = await model.doStream({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }))
-  } catch { return { parts, seals, sources, error: true, beyond: [] } }
+  } catch { return { parts, seals, sources, searches, error: true, beyond: [] } }
   let error = false
   const add = (kind, text) => {
     if (!text) return
@@ -59,7 +59,10 @@ async function reference(provider, file) {
     else if (part.type === 'source' && part.sourceType === 'url') {
       if (provider === 'xai') sources.add(part.url)
     }
-    else if ((part.type === 'tool-call' || part.type === 'tool-result') && part.toolName === 'web_search') continue
+    else if ((part.type === 'tool-call' || part.type === 'tool-result') && part.toolName === 'web_search') {
+      const about = part.type === 'tool-result' ? part.result?.action : typeof part.input === 'string' ? JSON.parse(part.input || '{}') : part.input
+      if (about?.query || about?.url) searches.push(about.query || about.url)
+    }
     else if (part.type === 'tool-call' && part.providerExecuted) beyond.add('hosted tools')
     else if (part.type === 'tool-call') parts.push({ kind: 'tool-call', id: part.toolCallId, name: part.toolName, input: part.input })
     else if (part.type === 'finish' && part.finishReason.unified === 'interrupted') error = true
@@ -68,7 +71,7 @@ async function reference(provider, file) {
       parts.push({ kind: 'done', stop: STOPS[part.finishReason.unified], usage: { input: i.total, cache_read: i.cacheRead, cache_write: i.cacheWrite ?? 0, output: o.total, reasoning: o.reasoning ?? null } })
     } else if (!QUIET.has(part.type)) beyond.add(part.type === 'tool-result' ? 'hosted tools' : part.type)
   }
-  return { parts, seals, sources, error, beyond: [...beyond] }
+  return { parts, seals, sources, searches, error, beyond: [...beyond] }
 }
 
 // Tool input is JSON text: spacing doesn't matter, and a cut-off one is compared as it is.
@@ -77,7 +80,7 @@ const plain = part => part.kind === 'tool-call' ? { kind: part.kind, id: part.id
 const clean = part => part.kind === 'done' ? { kind: 'done', stop: part.stop.replace('Stop.', ''), usage: { ...part.usage, reasoning: part.usage.reasoning ?? 0 } } : plain(part)
 
 const sealOf = part => { const b = JSON.parse(part.text); return b.signature ?? b.data ?? b.encrypted_content }
-const HIDDEN = new Set(['skipped', 'sealed', 'source'])
+const HIDDEN = new Set(['skipped', 'sealed', 'source', 'search'])
 const join = parts => parts.reduce((all, p) => {
   if (p.text !== undefined && all.at(-1)?.kind === p.kind) all.at(-1).text += p.text
   else all.push({ ...p })
@@ -94,9 +97,9 @@ for (const provider of Object.keys(MODELS)) {
     if (NOT_YET[file]) theirs.beyond.push(NOT_YET[file])
     const skipped = mine.parts.filter(p => p.kind === 'skipped').map(p => p.name)
     const seals = new Set(mine.parts.filter(p => p.kind === 'sealed').map(sealOf).filter(Boolean))
-    const a = { parts: join(theirs.parts.map(clean)), seals: [...theirs.seals], sources: [...theirs.sources], error: theirs.error }
+    const a = { parts: join(theirs.parts.map(clean)), seals: [...theirs.seals], sources: [...theirs.sources], searches: theirs.searches, error: theirs.error }
     const cited = [...new Set(mine.parts.filter(p => p.kind === 'source').map(p => p.text))]
-    const b = { parts: join(mine.parts.filter(p => !HIDDEN.has(p.kind)).map(clean)), seals: [...seals], sources: cited, error: mine.error !== '' }
+    const b = { parts: join(mine.parts.filter(p => !HIDDEN.has(p.kind)).map(clean)), seals: [...seals], sources: cited, searches: mine.parts.filter(p => p.kind === 'search').map(p => p.text), error: mine.error !== '' }
     const verdict = theirs.beyond.length || skipped.length ? 'not supported yet' : isDeepStrictEqual(a, b) ? 'same' : 'different'
     tally[verdict]++
     if (verbose || verdict === 'different') console.log(verdict.padEnd(18), file.replace('.chunks.txt', '').padEnd(52), [...new Set([...theirs.beyond, ...skipped])].join(', ') || mine.error)

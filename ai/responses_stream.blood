@@ -78,7 +78,15 @@ priv fn read_item(mut f: Responses, index: u64, item: std.json.Cursor, emit: |mo
                 }
             }
         },
-        "reasoning" | "web_search_call" => emit(.Sealed { block: raw_json(item)? }),
+        "reasoning" => emit(.Sealed { block: raw_json(item)? }),
+        "web_search_call" => {
+            if object(item, "action")? is .Some(action) { send_search(action, emit)? } else {
+                // xAI writes it as a tool call.
+                let input = string_at(item, "arguments")?
+                if is_object(input) { send_search(std.json.Cursor.new(std.bytes.of_str(input)), emit)? }
+            }
+            emit(.Sealed { block: raw_json(item)? })
+        },
         "function_call" => {
             f.called = true
             emit(.ToolCall {
