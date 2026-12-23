@@ -5,8 +5,9 @@
 Type O is the universal donor: the blood type that works with everyone. This is a library for calling
 AI models from Blood, with one interface over different providers.
 
-> **Status: early.** It talks to a local server that plays each provider, and real providers answer it
-> with a proper "wrong key" error. It hasn't yet had a real conversation with a paid key.
+> **Status: early.** Claude has held a real conversation through it, tool call included. OpenAI, xAI and
+> OpenCode have only been reached with a made-up key, which they correctly refused; their requests and
+> answers are checked against the AI SDK.
 >
 > **Blood's encryption (TLS) is pre-alpha and unaudited**, by its own description, and your API key
 > travels over it. Use a key with a low spending limit.
