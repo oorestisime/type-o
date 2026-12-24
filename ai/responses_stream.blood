@@ -64,7 +64,8 @@ priv fn read_item(mut f: Responses, index: u64, item: std.json.Cursor, emit: |mo
             let parts = item.field("content")?
             while parts.next_elem()? is .Some(part) {
                 send_text(part.str_or("text", "")?, emit)
-                if part.opt_field("annotations")? is .Some(citations) {
+                if part.opt_field("annotations")? is .Some(cited) {
+                    let citations = cited
                     if citations.kind()? == .Array {
                         while citations.next_elem()? is .Some(citation) {
                             if string_at(citation, "type")? == "url_citation" { send_source(citation, emit)? }

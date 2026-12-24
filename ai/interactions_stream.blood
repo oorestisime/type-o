@@ -29,14 +29,16 @@ impl Format for Interactions {
                 let kind = step.field("type")?.as_str()?
                 match kind {
                     // The first words can come here already.
-                    "model_output" => if step.opt_field("content")? is .Some(content) {
+                    "model_output" => if step.opt_field("content")? is .Some(first) {
+                        let content = first
                         if content.kind()? == .Array {
                             while content.next_elem()? is .Some(piece) { send_text(string_at(piece, "text")?, emit) }
                         }
                     },
                     "thought" | "function_call" | "google_search_call" | "google_search_result" | "processing_call" | "processing_result" => {
                         let open = OpenStep { kind, id: string_at(step, id_name(kind))?, name: string_at(step, "name")? }
-                        if step.opt_field("summary")? is .Some(summary) {
+                        if step.opt_field("summary")? is .Some(so_far) {
+                            let summary = so_far
                             if summary.kind()? == .Array {
                                 while summary.next_elem()? is .Some(piece) { add_thought(mut open, piece, emit)? }
                             }

@@ -235,6 +235,6 @@ turns = responsesTurns
 const go = await record(() => typeO('opencode-go'))
 const { headers: h = {}, agents = [] } = go.sent[1] ?? {}
 check('opencode-go: names the app and keeps the session', agents.includes('replay/1.0') && h['x-opencode-session'] === 'ses_1', JSON.stringify(h) + go.said)
-if (agents.length > 1) console.log(`known issue: Blood adds its own user agent (${agents.join(', ')}). Still there in 0.0.20.`)
+check('opencode-go: sends no other name', agents.length === 1, agents.join(', '))
 server.close()
 process.exitCode = failed ? 1 : 0

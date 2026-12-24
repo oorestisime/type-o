@@ -52,7 +52,8 @@ priv fn send_source(citation: std.json.Cursor, emit: |move Event|) fails { std.j
 /// `query` is a search as the provider describes it: the words, or the page it opened.
 priv fn send_search(query: std.json.Cursor, emit: |move Event|) fails { std.json.Bad } {
     let sent = false
-    if query.opt_field("queries")? is .Some(all) {
+    if query.opt_field("queries")? is .Some(queries) {
+        let all = queries
         if all.kind()? == .Array {
             while all.next_elem()? is .Some(one) {
                 sent = true

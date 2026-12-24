@@ -271,7 +271,7 @@ to the model in words instead. `ai.zai` does this by itself. An answer that does
 For OpenAI's own models, use `ai.openai`: some of them refuse tools in the older format.
 
 OpenCode [means Go for coding agents](https://opencode.ai/docs/console/go/#where-can-i-use-it) and asks
-each one to send its own name, so `app` is required. Don't use it yet: Blood 0.0.20 also sends
+each one to send its own name, so `app` is required. Use Blood 0.0.22 for it: 0.0.20 also sends
 the name `blood`.
 
 ### Tests
@@ -322,7 +322,7 @@ a tool call, a web search and a typed answer, and we compare the requests. The f
 **MCP.** We run five real servers through the AI SDK and Type O, four with the current protocol and one with
 the older one. They offer the same tools and give the same answers.
 
-To run it all yourself, with Blood 0.0.20, Node and [uv](https://docs.astral.sh/uv/):
+To run it all yourself, with Blood 0.0.22, Node and [uv](https://docs.astral.sh/uv/):
 
 ```sh
 blood test

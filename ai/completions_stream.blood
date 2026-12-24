@@ -68,12 +68,14 @@ priv fn read_delta(mut f: Completions, delta: std.json.Cursor, emit: |move Event
         send_reasoning(thought, emit)
         break
     }
-    if delta.opt_field("content")? is .Some(content) {
+    if delta.opt_field("content")? is .Some(said) {
+        let content = said
         match content.kind()? {
             .Str => send_text(content.as_str()?, emit),
             // Mistral sends a list when the model thinks. That thinking is shown but not sent back.
             .Array => while content.next_elem()? is .Some(part) {
-                if part.opt_field("thinking")? is .Some(pieces) {
+                if part.opt_field("thinking")? is .Some(thinking) {
+                    let pieces = thinking
                     if pieces.kind()? != .Array { continue }
                     while pieces.next_elem()? is .Some(piece) {
                         send_reasoning(string_at(piece, "text")?, emit)

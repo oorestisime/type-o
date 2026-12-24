@@ -165,7 +165,8 @@ priv fn http_error(status: u16, body: str, retry_after: Option<str>) -> Error {
         if error.kind()? == .Str {
             return .Provider { status: .Some(status), kind: reply.str_or("code", "error")?, message: error.as_str()?, wait_ms }
         }
-        if error.opt_field("details")? is .Some(details) {
+        if error.opt_field("details")? is .Some(more) {
+            let details = more
             if details.kind()? == .Array {
                 while details.next_elem()? is .Some(detail) {
                     // Such as `34.4s`.
