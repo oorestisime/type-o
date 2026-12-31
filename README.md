@@ -408,7 +408,7 @@ a tool call, a web search and a typed answer, and we compare the requests. The f
 **MCP.** We run five real servers through the AI SDK and Type O, four with the current protocol and one with
 the older one. They offer the same tools and give the same answers.
 
-To run it all yourself, with Blood 0.0.27, Node and [uv](https://docs.astral.sh/uv/):
+To run it all yourself, with Blood 0.0.28, Node and [uv](https://docs.astral.sh/uv/):
 
 ```sh
 blood test

@@ -1,6 +1,6 @@
 Workspace {
     members: ["ai", "example", "replay", "research", "server"]
-    toolchain: "0.0.27"
+    toolchain: "0.0.28"
     grants: [
         Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
         Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
